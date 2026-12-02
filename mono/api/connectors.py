@@ -40,7 +40,9 @@ class ConnectorIn(BaseModel):
 
 
 def present(row: dict[str, Any]) -> dict[str, Any]:
-    meta = CATALOG_BY_KEY.get(row["key"], {})
+    # kind 是目录里的类型，key 是这一条配置自己的名字（deepseek / deepseek-2）
+    kind = str(row.get("kind") or row["key"])
+    meta = CATALOG_BY_KEY.get(kind, {})
     try:
         config = json.loads(row.get("config_json") or "{}")
     except json.JSONDecodeError:
@@ -52,6 +54,8 @@ def present(row: dict[str, Any]) -> dict[str, Any]:
     label = str(config.get("label") or "").strip()
     return {
         "key": row["key"],
+        "kind": kind,
+        "kind_name": meta.get("name", row["name"]),
         "name": label or row["name"],
         "vendor": row.get("vendor", ""),
         "category": row["category"],
@@ -70,8 +74,10 @@ def present(row: dict[str, Any]) -> dict[str, Any]:
         "saved": bool(encrypted)
         or row.get("auth_type") == "cli"
         or bool(row.get("last_check_ok"))
+        # 手工添加过的条目：免密钥的本地网关也要留在列表里，否则加完就看不见了
+        or bool(config.get("added"))
         or (
-            row["key"] == "custom"
+            kind == "custom"
             and bool(base_url)
             and bool(str(config.get("model") or "").strip())
         ),
@@ -92,6 +98,131 @@ async def list_connectors():
     return [present(row) for row in connector_rows()]
 
 
+class ConnectorAdd(BaseModel):
+    kind: str
+    name: str = ""
+    base_url: str | None = None
+    config: dict[str, Any] | None = None
+    secret: str | None = None
+
+
+def _blank_slot(row: dict[str, Any], meta: dict[str, Any]) -> bool:
+    """这一条还是目录里那条空壳吗：没密钥、没检测过、填的都还是默认值。
+
+    是空壳就直接用掉，不多插一条空行；配置过的绝不覆盖——旧的只有点删除才消失。
+    """
+    if row.get("secret_enc") or row.get("last_check_ok"):
+        return False
+    if str(row.get("key") or "") != str(meta.get("key") or ""):
+        return False
+    base = str(row.get("base_url") or "").strip().rstrip("/")
+    default_base = str(meta.get("base_url") or "").strip().rstrip("/")
+    if base and base != default_base:
+        return False
+    try:
+        config = json.loads(row.get("config_json") or "{}")
+    except json.JSONDecodeError:
+        config = {}
+    if str(config.get("label") or "").strip() or config.get("added"):
+        return False
+    for field in meta.get("fields", []):
+        want = str(field.get("default") or "")
+        if str(config.get(field["key"]) or "") != want:
+            return False
+    return True
+
+
+def _next_key(conn, kind: str) -> str:
+    """同一类型的下一条：deepseek-2、deepseek-3……"""
+    taken = {row["key"] for row in conn.execute("SELECT key FROM connectors").fetchall()}
+    n = 2
+    while f"{kind}-{n}" in taken:
+        n += 1
+    return f"{kind}-{n}"
+
+
+@router.post("")
+async def add_connector(payload: ConnectorAdd, user=Depends(get_current_user)):
+    """添加一条 API 配置：同一类型可以有多条，互不覆盖，旧的只有点删除才消失。"""
+    kind = (payload.kind or "").strip()
+    meta = CATALOG_BY_KEY.get(kind)
+    if not meta:
+        raise HTTPException(status_code=404, detail="没有这种连接器类型")
+    secret = (payload.secret or "").strip()
+    base_url = (payload.base_url or "").strip().rstrip("/")
+    if base_url and not base_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Base URL 必须以 http:// 或 https:// 开头")
+    config = dict(payload.config or {})
+    model = str(config.get("model") or "").strip()
+    if kind == "custom" and (not base_url or not model):
+        raise HTTPException(status_code=400, detail="自定义模型要填 Base URL 与模型名称")
+    if meta.get("secret_required") and not secret:
+        raise HTTPException(status_code=400, detail=f"{meta['name']} 需要填 API Key")
+    if not base_url:
+        base_url = str(meta.get("base_url") or "")
+
+    ts = now_iso()
+    with db() as conn:
+        rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM connectors WHERE kind=? ORDER BY id", (kind,)
+        ).fetchall()]
+        slot = next((row for row in rows if _blank_slot(row, meta)), None)
+        wanted = (payload.name or "").strip()
+        if wanted:
+            name = wanted
+            existing = {row["name"] for row in conn.execute("SELECT name FROM connectors").fetchall()}
+            n = 2
+            while name in existing:
+                name = f"{wanted} #{n}"
+                n += 1
+        else:
+            name = str(meta["name"])
+            # 第二条起自动带序号：下拉里同名也能分清是哪一条
+            if rows and not slot:
+                name = f"{name} #{len(rows) + 1}"
+
+        merged = {field["key"]: field.get("default", "") for field in meta.get("fields", [])}
+        merged.update({k: v for k, v in config.items() if v not in ("", None)})
+        merged["added"] = True
+        merged["label"] = wanted
+        encrypted = encrypt_secret(secret) if secret else ""
+        if slot:
+            key = slot["key"]
+            conn.execute(
+                "UPDATE connectors SET name=?, base_url=?, enabled=1, config_json=?, secret_enc=?,"
+                " last_check_at=NULL, last_check_ok=NULL, last_check_msg=NULL, updated_at=?"
+                " WHERE key=?",
+                (name, base_url, json.dumps(merged, ensure_ascii=False), encrypted, ts, key),
+            )
+        else:
+            key = _next_key(conn, kind)
+            conn.execute(
+                """INSERT INTO connectors
+                   (key, kind, name, vendor, category, description, auth_type, base_url,
+                    enabled, config_json, secret_enc, docs_url, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    key,
+                    kind,
+                    name,
+                    meta.get("vendor", ""),
+                    meta["category"],
+                    meta.get("description", ""),
+                    meta["auth_type"],
+                    base_url,
+                    1,
+                    json.dumps(merged, ensure_ascii=False),
+                    encrypted,
+                    meta.get("docs_url", ""),
+                    ts,
+                    ts,
+                ),
+            )
+        row = conn.execute("SELECT * FROM connectors WHERE key=?", (key,)).fetchone()
+    audit(user.get("u", ""), "connector_add", f"添加 API {name}（{kind}）")
+    return present(dict(row))
+
+
 @router.put("/{key}")
 async def update_connector(key: str, payload: ConnectorIn, user=Depends(get_current_user)):
     with db() as conn:
@@ -107,7 +238,13 @@ async def update_connector(key: str, payload: ConnectorIn, user=Depends(get_curr
                 raise HTTPException(status_code=400, detail="Base URL 必须以 http:// 或 https:// 开头")
             fields["base_url"] = base_url
         if payload.config is not None:
-            fields["config_json"] = json.dumps(payload.config, ensure_ascii=False)
+            # 合并而不是整段替换：added / label 这些标记不能被一次改配置冲掉
+            try:
+                current = json.loads(row["config_json"] or "{}")
+            except json.JSONDecodeError:
+                current = {}
+            merged = {**current, **payload.config}
+            fields["config_json"] = json.dumps(merged, ensure_ascii=False)
         if payload.secret is not None and payload.secret.strip():
             # 空字符串表示「不改动已托管的 Key」，别让一次误保存把 Key 清掉
             fields["secret_enc"] = encrypt_secret(payload.secret.strip())
@@ -123,28 +260,43 @@ async def update_connector(key: str, payload: ConnectorIn, user=Depends(get_curr
 
 @router.delete("/{key}")
 async def remove_connector(key: str, user=Depends(get_current_user)):
-    """移除已接入的模型：清空托管密钥、停用、清掉上次检测结果。
+    """删除一条 API 配置：多条里的那一条连行带密钥一起删掉。
 
-    连接器本身留在目录里（用户随时可以重新填一行 Key 再接回来），
-    但密钥是真的从库里删掉，不是打个标记——「移除」就该是移除。
+    目录里的第一条（key == kind）留着当空壳，只清密钥、停用、清检测结果，
+    用户随时能重新加回来；界面上两种情况都是「这一条消失了」。
     """
     with db() as conn:
         row = conn.execute("SELECT * FROM connectors WHERE key=?", (key,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="连接器不存在")
-        conn.execute(
-            "UPDATE connectors SET secret_enc='', enabled=0, last_check_at=NULL,"
-            " last_check_ok=NULL, last_check_msg='已移除接入，可重新填写密钥再接入', updated_at=?"
-            " WHERE key=?",
-            (now_iso(), key),
-        )
-    audit(user.get("u", ""), "connector_remove", f"移除连接器接入 {key}")
+        kind = str(row["kind"] or row["key"])
+        if key != kind:
+            conn.execute("DELETE FROM connectors WHERE key=?", (key,))
+        else:
+            # 目录里那一条退回空壳：名字、地址、模型都回默认值，下次添加可以直接用它
+            meta = CATALOG_BY_KEY.get(kind, {})
+            defaults = {field["key"]: field.get("default", "") for field in meta.get("fields", [])}
+            conn.execute(
+                "UPDATE connectors SET name=?, base_url=?, config_json=?, secret_enc='', enabled=0,"
+                " last_check_at=NULL, last_check_ok=NULL, last_check_msg='已删除这条配置，可重新添加',"
+                " updated_at=? WHERE key=?",
+                (
+                    meta.get("name", row["name"]),
+                    meta.get("base_url", ""),
+                    json.dumps(defaults, ensure_ascii=False),
+                    now_iso(),
+                    key,
+                ),
+            )
+    audit(user.get("u", ""), "connector_remove", f"删除连接器配置 {key}")
     return {"ok": True}
 
 
 @router.post("/{key}/test")
 async def test_connector(key: str, user=Depends(get_current_user)):
-    if key not in CATALOG_BY_KEY:
+    with db() as conn:
+        exists = conn.execute("SELECT key FROM connectors WHERE key=?", (key,)).fetchone()
+    if not exists:
         raise HTTPException(status_code=404, detail="连接器不存在")
     result = await run_connector_test(key)
     audit(user.get("u", ""), "connector_test", f"检测连接器 {key}：{result.message[:120]}")

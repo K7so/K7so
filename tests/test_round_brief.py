@@ -344,13 +344,11 @@ def test_frontend_wiring() -> None:
     check("拖选中不重画（只有拖的时候冻住）", "if (chatDragging() && box.childElementCount" in js)
     check("贴底仍然避让选区", "return chatDragging() || chatHasSelection(box);" in js)
 
-    check("自定义模型有显示名称输入", 'id="llm-label-field"' in html and 'id="llm-label"' in html)
-    check("显示名称平时收起", 'id="llm-label-field" hidden' in html)
-    check("自定义模型可切出显示名称", 'labelField.hidden = !custom' in js)
-    check("自定义模型必须填地址", "自定义模型必须填写 Base URL" in js)
-    check("自定义模型必须填模型名", "自定义模型必须填写模型名称" in js)
-    check("免密钥的模型也能直接检测", "const noSecret = !connector.secret_required;" in js)
-    check("静态资源换了版本号", "?v=20261203a" in html)
+    check("添加表单有显示名称", 'id="llm-label"' in html and 'id="llm-label-field"' not in html)
+    check("表单只做添加，不再有保存", 'id="llm-add"' in html and 'id="llm-save"' not in html)
+    check("添加走 POST 新接口", 'api("/api/connectors", { method: "POST", body })' in js)
+    check("自定义模型必须填地址", "自定义模型要填 Base URL 与模型名称" in (ROOT / "mono/api/connectors.py").read_text(encoding="utf-8"))
+    check("静态资源换了版本号", "?v=20261203b" in html)
     check("接入列表名称与类型分两行", 'class="td-title"><strong>${esc(item.name)}</strong><small>' in js)
     check("接入列表表头说清两列", "名称 / 类型" in js)
 

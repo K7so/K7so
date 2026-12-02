@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>K7so // Agent 自动化渗透测试平台</title>
-<link rel="stylesheet" href="/static/style.css?v=20261203a">
+<link rel="stylesheet" href="/static/style.css?v=20261203b">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
       <span>仅限已授权资产的渗透测试</span>
     </div>
   </div>
-  <div class="login-meta">K7so v3.7.5 · AUTHORIZED USE ONLY</div>
+  <div class="login-meta">K7so v3.7.6 · AUTHORIZED USE ONLY</div>
 </div>
 
 <div id="disclaimer-screen" class="login-screen hidden">
@@ -414,20 +414,20 @@
     <!-- 05 API 中心 -->
     <section class="page hidden" id="page-connectors">
       <div class="page-head">
-        <div><h1>API 中心</h1><p>选择大模型类型（目录里没有的选「自定义模型」自己填地址），填写 Key、模型名称与 Base URL 即可接入并对话。</p></div>
+        <div><h1>API 中心</h1><p>这里只做添加：选类型、填 Key 与模型名，点一次「添加」就多一条 API。旧的不会被覆盖，只有点删除才会消失；智能工作时在模型下拉里选具体用哪一条。</p></div>
         <div class="actions"><span class="pill" id="connector-summary">0 个大模型可用</span></div>
       </div>
 
       <div class="panel">
-        <div class="panel-head"><span>大模型接入</span><span class="hint">LLM PROVIDER</span></div>
+        <div class="panel-head"><span>添加 API</span><span class="hint">ADD API</span></div>
         <div class="llm-form">
           <label class="field">
             <span>大模型类型</span>
             <select id="llm-type"></select>
           </label>
-          <label class="field" id="llm-label-field" hidden>
+          <label class="field">
             <span>显示名称（可选）</span>
-            <input id="llm-label" placeholder="我的私有模型">
+            <input id="llm-label" placeholder="例如：客户A 专用 / NCC 测试号">
           </label>
           <label class="field">
             <span>大模型名称</span>
@@ -443,17 +443,16 @@
           </label>
         </div>
         <div class="llm-form-actions">
-          <span class="hint" id="llm-status">未配置</span>
+          <span class="hint" id="llm-status">填好点「添加」，就多一条可选的 API</span>
           <div class="actions">
-            <button class="btn ghost" id="llm-test">检测</button>
-            <button class="btn primary" id="llm-save">保存</button>
+            <button class="btn primary" id="llm-add">添加</button>
           </div>
         </div>
-        <div class="notice">密钥使用 Fernet 加密存储，页面仅显示掩码；保存后大模型会出现在下方列表并可用于对话。</div>
+        <div class="notice">每点一次「添加」就新增一条，同一类型可以加多条（同名会自动带 #2、#3），旧的不会被覆盖。密钥使用 Fernet 加密存储，页面只显示掩码。</div>
       </div>
 
       <div class="panel">
-        <div class="panel-head"><span>已接入的大模型</span><span class="hint">CONFIGURED MODELS</span></div>
+        <div class="panel-head"><span>已添加的 API</span><span class="hint">ADDED APIS</span></div>
         <div class="table-wrap" id="llm-list"></div>
       </div>
 
@@ -636,7 +635,7 @@
 
 <div id="modal-root"></div>
 <div id="toast" class="toast"></div>
-<script src="/static/app.js?v=20261203a"></script>
-<script src="/static/duo.js?v=20261203a"></script>
+<script src="/static/app.js?v=20261203b"></script>
+<script src="/static/duo.js?v=20261203b"></script>
 </body>
 </html>

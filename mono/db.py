@@ -96,6 +96,9 @@ CREATE INDEX IF NOT EXISTS idx_findings_sev ON findings(severity);
 CREATE TABLE IF NOT EXISTS connectors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     key TEXT NOT NULL UNIQUE,
+    -- kind = 目录里的类型（deepseek / custom / fofa…）；key 只是这一条配置的名字。
+    -- 同一类型可以有多条：deepseek、deepseek-2、deepseek-3，互不覆盖。
+    kind TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     vendor TEXT DEFAULT '',
     category TEXT NOT NULL,
@@ -390,6 +393,18 @@ def _migrate_findings(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_url ON findings(url)")
 
 
+def _migrate_connectors(conn: sqlite3.Connection) -> None:
+    """连接器从「一种类型一条」改成「一种类型可以加多条」。
+
+    kind 记目录类型（适配器还认它），key 记这一条配置的名字：第一条仍叫 deepseek，
+    后面依次 deepseek-2、deepseek-3。老库升级时把 kind 回填成 key，行为不变。
+    """
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(connectors)").fetchall()}
+    if "kind" not in existing:
+        conn.execute("ALTER TABLE connectors ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
+    conn.execute("UPDATE connectors SET kind = key WHERE kind = '' OR kind IS NULL")
+
+
 def _migrate_chat_messages(conn: sqlite3.Connection) -> None:
     """进度条目要记住自己的等级：冷却期内被降级的关键说法，刷新后不能又变回高亮。"""
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(chat_messages)").fetchall()}
@@ -467,6 +482,7 @@ def init_db() -> None:
         # 只在这里设一次：WAL 会写进库文件，后续连接自动继承
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        _migrate_connectors(conn)
         _migrate_findings(conn)
         _migrate_chat_messages(conn)
         _migrate_chat_sessions(conn)
@@ -491,10 +507,11 @@ def init_db() -> None:
                 defaults = {f["key"]: f.get("default", "") for f in item.get("fields", [])}
                 conn.execute(
                     """INSERT INTO connectors
-                       (key, name, vendor, category, description, auth_type, base_url,
+                       (key, kind, name, vendor, category, description, auth_type, base_url,
                         enabled, config_json, secret_enc, docs_url, created_at, updated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
+                        item["key"],
                         item["key"],
                         item["name"],
                         item.get("vendor", ""),

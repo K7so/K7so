@@ -71,14 +71,19 @@ REGISTRY: dict[str, type[BaseConnector]] = {
 
 
 def load_connector(key: str) -> BaseConnector | None:
+    """按「这一条配置的名字」取适配器。
+
+    同一类型可以有多条（deepseek / deepseek-2），适配器要认的是 kind，不是 key。
+    """
     with db() as conn:
         row = conn.execute("SELECT * FROM connectors WHERE key=?", (key,)).fetchone()
     if not row:
         return None
-    cls = REGISTRY.get(key)
+    record = dict(row)
+    cls = REGISTRY.get(str(record.get("kind") or record["key"]))
     if not cls:
         return None
-    return cls(dict(row))
+    return cls(record)
 
 
 def connector_rows() -> list[dict[str, Any]]:

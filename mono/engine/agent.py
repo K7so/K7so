@@ -1199,6 +1199,11 @@ def pick_llm(preferred: str = ""):
         connector = load_connector(key)
         if is_ready(connector):
             return connector
+    # 同一类型可以加多条（deepseek-2…），默认那条没配好时退到任意一条能用的
+    for item in ready_providers():
+        connector = load_connector(str(item.get("key") or ""))
+        if is_ready(connector):
+            return connector
     return None
 
 
@@ -1223,7 +1228,9 @@ def ready_providers() -> list[dict[str, Any]]:
         base_url = row.get("base_url") or ""
         local_gateway = any(host in base_url for host in ("127.0.0.1", "localhost"))
         ready = bool(row.get("secret_enc"))
-        if not ready and (row["key"] in NO_SECRET_KEYS or local_gateway):
+        # 免密钥判断看类型：deepseek-2 这种实例的 key 不在清单里，kind 才是适配器身份
+        kind = str(row.get("kind") or row["key"])
+        if not ready and (kind in NO_SECRET_KEYS or local_gateway):
             ready = bool(row.get("last_check_ok"))
         if not ready:
             continue

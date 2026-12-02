@@ -15,7 +15,7 @@ const state = {
   user: null, page: "dashboard", assets: [], scans: [], findings: [], findingGroups: [], connectors: [],
   settings: null, detail: null, stream: null, activeTab: "overview",
   assetModules: [], kits: [],
-  llmKey: "", capabilities: [], capabilityChecked: new Set(), capabilitySwitches: [],
+  llmKind: "", capabilities: [], capabilityChecked: new Set(), capabilitySwitches: [],
   capabilityWeights: {}, capabilityHints: {},
   chatSessions: [], chatMessages: [], chatSessionId: null, chatBusy: false,
   chatProviders: [], chatProvider: "", chatTyping: false, chatAbort: null, chatStatus: null, chatTypingAt: 0,
@@ -1319,8 +1319,10 @@ function aiConnectors() {
 async function loadConnectors() {
   state.connectors = await api("/api/connectors");
   const ai = aiConnectors();
-  const ready = ai.filter((item) => item.configured && item.enabled).length;
-  $("#connector-summary").textContent = `${ready} / ${ai.length} 个大模型可用`;
+  // 分母只算「加过的」：目录里那 15 个空壳不该算进「几可用」
+  const added = ai.filter((item) => item.saved || item.configured);
+  const ready = added.filter((item) => item.configured && item.enabled).length;
+  $("#connector-summary").textContent = `${ready} / ${added.length} 条 API 可用`;
   renderLlmList(ai);
   initLlmForm(ai);
 
@@ -1353,114 +1355,88 @@ async function loadConnectors() {
   }));
 }
 
+function llmKinds(ai) {
+  // 类型下拉按 kind 去重：同一种类型加了几条，下拉里也只出现一个类型
+  const seen = new Set();
+  const items = [];
+  ai.forEach((item) => {
+    const kind = item.kind || item.key;
+    if (seen.has(kind)) return;
+    seen.add(kind);
+    items.push(item);
+  });
+  return items;
+}
+
+function llmKindRow(ai, kind) {
+  return ai.find((item) => (item.kind || item.key) === kind) || null;
+}
+
 function initLlmForm(ai) {
   const select = $("#llm-type");
-  const options = ai.map((item) => (
-    `<option value="${esc(item.key)}">${esc(item.name)}</option>`
+  const options = llmKinds(ai).map((item) => (
+    `<option value="${esc(item.kind || item.key)}">${esc(item.kind_name || item.name)}</option>`
   )).join("");
-  // 选项内容变了就重建：自定义模型改过「显示名称」后，下拉里也要跟着变
-  if (select.dataset.ready !== "1" || select.innerHTML !== options) {
-    const keep = select.value || state.llmKey || "";
+  if (select.innerHTML !== options) {
+    const keep = select.value || state.llmKind || "";
     select.innerHTML = options;
-    if (keep && ai.some((item) => item.key === keep)) select.value = keep;
+    if (keep && [...select.options].some((option) => option.value === keep)) select.value = keep;
   }
   if (!select.dataset.ready) {
     select.dataset.ready = "1";
     select.addEventListener("change", () => fillLlmForm());
-    $("#llm-save").addEventListener("click", () => saveLlmForm());
-    $("#llm-test").addEventListener("click", () => testLlmForm());
+    $("#llm-add").addEventListener("click", () => addLlmApi());
   }
-  if (state.llmKey && ai.some((item) => item.key === state.llmKey)) select.value = state.llmKey;
   fillLlmForm(ai);
 }
 
 function fillLlmForm(ai = aiConnectors()) {
-  const key = $("#llm-type").value;
-  const connector = ai.find((item) => item.key === key);
-  if (!connector) return;
-  state.llmKey = key;
-  // 「自定义模型」没有预置地址：地址、模型名、显示名称都要用户自己填，内网网关还可以不填 Key
-  const custom = key === "custom";
-  const labelField = $("#llm-label-field");
-  if (labelField) labelField.hidden = !custom;
-  if ($("#llm-label")) $("#llm-label").value = custom ? String((connector.config && connector.config.label) || "") : "";
-  $("#llm-model").value = (connector.config && connector.config.model) || "";
-  $("#llm-model").placeholder = connector.fields.find((field) => field.key === "model")?.placeholder || "";
-  $("#llm-base").value = connector.base_url || "";
-  $("#llm-base").placeholder = custom
-    ? "https://你的网关地址/v1"
-    : "https://api.deepseek.com";
+  const kind = $("#llm-type").value;
+  const item = llmKindRow(ai, kind);
+  if (!item) return;
+  state.llmKind = kind;
+  const custom = kind === "custom";
+  // 表单只负责「再加一条」：不预填已托管的 Key，也不显示「留空保持不变」那种更新口吻
+  if ($("#llm-label")) $("#llm-label").value = "";
+  $("#llm-model").value = (item.config && item.config.model) || "";
+  $("#llm-model").placeholder = (item.fields || []).find((field) => field.key === "model")?.placeholder || "";
+  $("#llm-base").value = item.base_url || "";
+  $("#llm-base").placeholder = custom ? "https://你的网关地址/v1" : (item.base_url || "https://api.example.com");
   $("#llm-key").value = "";
-  $("#llm-key").placeholder = connector.configured
-    ? `已配置 ${connector.secret_masked || "已托管"}，留空保持不变`
-    : custom ? "内网网关免鉴权可留空" : "请输入 API Key";
-  const keyLabel = connector.secret_masked
-    ? `KEY ${connector.secret_masked}`
-    : connector.secret_required ? "KEY 已托管" : "免密钥";
+  $("#llm-key").placeholder = item.secret_required ? "请输入 API Key" : "这类可以免密钥，本地网关留空即可";
+  const same = ai.filter((row) => (row.kind || row.key) === kind && (row.saved || row.configured)).length;
   $("#llm-status").textContent = [
-    connector.configured
-      ? `已配置 · ${keyLabel}`
-      : custom ? "未配置，填好 Base URL 与模型名称后保存" : "未配置，填写 KEY 后保存",
-    connector.last_check_msg || (connector.configured ? "尚未检测" : ""),
+    same ? `这一类型已有 ${same} 条，继续添加会多一条，旧的不会被覆盖` : "填好点「添加」，就多一条可选的 API",
+    custom ? "自定义模型要填 Base URL 与模型名称" : "",
   ].filter(Boolean).join(" · ");
-  // 免密钥的模型（自定义 / 本地）填完地址就能测，不必等一个 Key
-  const noSecret = !connector.secret_required;
-  $("#llm-test").disabled = !connector.configured && !noSecret;
 }
 
-function llmFormBody() {
-  const key = $("#llm-type").value;
-  const model = $("#llm-model").value.trim();
-  const baseUrl = $("#llm-base").value.trim();
-  const secret = $("#llm-key").value.trim();
-  if (!key) throw new Error("请先选择大模型类型");
-  const body = { enabled: true, config: { model } };
-  if (key === "custom") {
-    // 自定义模型没有预置值，漏填就会连到空地址：这里先拦住，别等检测时才报「连不上 」
-    if (!baseUrl) throw new Error("自定义模型必须填写 Base URL（例如 https://gateway.example.com/v1）");
-    if (!model) throw new Error("自定义模型必须填写模型名称（网关里的模型 ID）");
-    body.config.label = ($("#llm-label")?.value || "").trim();
-  }
-  if (baseUrl) body.base_url = baseUrl;
-  if (secret) body.secret = secret;
-  return { key, body };
-}
-
-async function saveLlmForm(ai = aiConnectors()) {
+async function addLlmApi() {
   try {
-    const { key, body } = llmFormBody();
-    const result = await api(`/api/connectors/${key}`, { method: "PUT", body });
-    const connector = (ai || []).find((item) => item.key === key);
-    const masked = result && result.secret_masked ? ` · KEY ${result.secret_masked}` : "";
-    toast(`${connector ? connector.name : key} 配置已保存${masked}`);
+    const kind = $("#llm-type").value;
+    if (!kind) throw new Error("请先选择大模型类型");
+    const body = {
+      kind,
+      name: ($("#llm-label")?.value || "").trim(),
+      config: { model: $("#llm-model").value.trim() },
+    };
+    const baseUrl = $("#llm-base").value.trim();
+    const secret = $("#llm-key").value.trim();
+    if (baseUrl) body.base_url = baseUrl;
+    if (secret) body.secret = secret;
+    const row = await api("/api/connectors", { method: "POST", body });
+    const masked = row && row.secret_masked ? ` · KEY ${row.secret_masked}` : "";
+    toast(`已添加 ${row && row.name ? row.name : kind}${masked}`);
+    $("#llm-key").value = "";
     await loadConnectors();
   } catch (error) { toast(error.message, "error"); }
-}
-
-async function testLlmForm(ai = aiConnectors()) {
-  const button = $("#llm-test");
-  const original = button.textContent;
-  try {
-    await saveLlmForm(ai);
-    const key = $("#llm-type").value;
-    button.disabled = true;
-    button.textContent = "检测中...";
-    const result = await api(`/api/connectors/${key}/test`, { method: "POST" });
-    toast(result.message, result.ok ? "" : "error");
-    await loadConnectors();
-  } catch (error) {
-    toast(error.message, "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = original;
-  }
 }
 
 function renderLlmList(ai) {
   // 列表收「已保存」的：保存过但没检测的自定义模型也要出现，标成「未检测」就行
   const configured = ai.filter((item) => item.saved || item.configured);
   if (!configured.length) {
-    $("#llm-list").innerHTML = `<table><tbody>${emptyRow(1, "尚未配置大模型，请在上方填写后保存")}</tbody></table>`;
+    $("#llm-list").innerHTML = `<table><tbody>${emptyRow(1, "还没有添加 API：填好上面的表单，点「添加」就多一条")}</tbody></table>`;
     return;
   }
   $("#llm-list").innerHTML = `
@@ -1470,15 +1446,15 @@ function renderLlmList(ai) {
       if (item.enabled && item.last_check_ok === 1) statusText = "连接正常";
       if (item.enabled && item.last_check_ok === 0) statusText = "连接失败";
       return `<tr>
-        <td class="td-title"><strong>${esc(item.name)}</strong><small>${esc(item.vendor)}</small></td>
+        <td class="td-title"><strong>${esc(item.name)}</strong><small>${esc(item.kind_name || item.vendor)}</small></td>
         <td class="mono-cell">${esc((item.config && item.config.model) || "—")}</td>
         <td class="mono-cell">${esc(item.base_url || "—")}</td>
         <td class="mono-cell key-cell" title="已脱敏展示，完整密钥只在服务端解密使用">${esc(item.secret_masked || (item.secret_required ? (item.configured ? "已托管" : "—") : "免密钥"))}</td>
         <td><span class="status-dot ${item.last_check_ok === 1 ? "ok" : item.last_check_ok === 0 ? "fail" : "unknown"}"></span>${statusText}</td>
         <td class="row-actions">
           <button class="btn ghost small" data-llm-test="${esc(item.key)}">检测</button>
-          <button class="btn ghost small" data-llm-off="${esc(item.key)}">停用</button>
-          ${item.configured ? `<button class="btn ghost small danger" data-llm-remove="${esc(item.key)}">移除</button>` : ""}
+          <button class="btn ghost small" data-llm-off="${esc(item.key)}">${item.enabled ? "停用" : "启用"}</button>
+          <button class="btn ghost small danger" data-llm-remove="${esc(item.key)}">删除</button>
         </td>
       </tr>`;
     }).join("")}
@@ -1493,18 +1469,20 @@ function renderLlmList(ai) {
     } catch (error) { toast(error.message, "error"); } finally { btn.disabled = false; }
   }));
   $$("[data-llm-off]").forEach((btn) => btn.addEventListener("click", async () => {
-    if (!confirm("确认停用该大模型？停用后不会出现在对话的模型列表中。")) return;
+    const item = (state.connectors || []).find((row) => row.key === btn.dataset.llmOff) || {};
+    const turnOn = !item.enabled;
+    if (!confirm(turnOn ? "确认启用这条 API？启用后会出现在智能工作的模型列表里。" : "确认停用这条 API？停用后不会出现在智能工作的模型列表里。")) return;
     try {
-      await api(`/api/connectors/${btn.dataset.llmOff}`, { method: "PUT", body: { enabled: false } });
-      toast("已停用");
+      await api(`/api/connectors/${btn.dataset.llmOff}`, { method: "PUT", body: { enabled: turnOn } });
+      toast(turnOn ? "已启用" : "已停用");
       await loadConnectors();
     } catch (error) { toast(error.message, "error"); }
   }));
   $$("[data-llm-remove]").forEach((btn) => btn.addEventListener("click", async () => {
-    if (!confirm("确认移除该大模型的接入？托管的密钥会被删除，之后要重新填写才能再用。")) return;
+    if (!confirm("确认删除这条 API？删除后它就从列表里消失，密钥一并删掉；会话里选过它的要重新选一条。")) return;
     try {
       await api(`/api/connectors/${btn.dataset.llmRemove}`, { method: "DELETE" });
-      toast("已移除接入");
+      toast("已删除这条 API");
       await loadConnectors();
     } catch (error) { toast(error.message, "error"); }
   }));
