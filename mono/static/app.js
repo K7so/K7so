@@ -13,6 +13,7 @@ const CATEGORY_ORDER = ["ai", "recon", "intel", "vuln", "tool"];
 
 const state = {
   user: null, page: "dashboard", assets: [], scans: [], findings: [], findingGroups: [], connectors: [],
+  findingsSig: "", findingsTimer: null, findingsTotal: 0,
   settings: null, detail: null, stream: null, activeTab: "overview",
   assetModules: [], kits: [],
   llmKind: "", capabilities: [], capabilityChecked: new Set(), capabilitySwitches: [],
@@ -336,7 +337,11 @@ async function navigate(page) {
     if (page === "chat") await loadAutoSettings();
     if (page === "assets") await loadAssetModules();
     if (page === "kits") await loadKits();
-    if (page === "findings") await loadFindings();
+    if (page !== "findings") stopFindingsWatch();
+    if (page === "findings") {
+      await loadFindings();
+      startFindingsWatch();
+    }
     if (page === "connectors") await loadConnectors();
     if (page === "paths") {
       await loadPaths();
@@ -1198,16 +1203,25 @@ function domainSevChips(group) {
     .join("");
 }
 
+// 危害等级决定这一行「有多深」：严重最深、逐级变浅、信息最淡。
+// 颜色只做提示，不替代文字——右边仍然有等级徽标，色盲用户也读得懂。
+function sevKey(sev) {
+  return ["critical", "high", "medium", "low", "info"].includes(sev) ? sev : "info";
+}
+
 function findingRows(items) {
   return items.map((item, index) => `
-        <tr class="clickable finding-row" data-finding="${item.id}">
+        <tr class="clickable finding-row sev-row-${sevKey(item.severity)}" data-finding="${item.id}">
           <td class="mono-cell">${String(index + 1).padStart(2, "0")}</td>
           <td class="td-title"><strong>${esc(item.title)}</strong></td>
           <td class="mono-cell">${esc(fmtTime(item.created_at))}</td>
           <td>${sevBadge(item.severity)}</td>
+          <td class="col-act">
+            <button class="row-del" data-del-finding="${item.id}" data-del-title="${esc(item.title)}" title="删除这条漏洞">删除</button>
+          </td>
         </tr>
-        <tr class="finding-expand hidden" data-expand="${item.id}">
-          <td colspan="4">
+        <tr class="finding-expand sev-expand-${sevKey(item.severity)} hidden" data-expand="${item.id}">
+          <td colspan="5">
             <div class="finding-expand-body">
               <div class="detail-section"><label>漏洞 URL</label><p class="mono">${esc(findingUrl(item))}</p></div>
               <div class="detail-section"><label>文字解释</label><p>${esc(findingExplanation(item))}</p></div>
@@ -1219,28 +1233,58 @@ function findingRows(items) {
 }
 
 // 以域名为单位：一个站点一段，先看这家有几个洞、什么等级，再决定展开哪一条
-function renderFindingGroups(groups) {
-  return groups.map((group, index) => `
+function topSeverity(group) {
+  return ["critical", "high", "medium", "low", "info"].find((key) => Number(group[key] || 0) > 0) || "info";
+}
+
+function renderFindingGroups(groups, keepOpen = null) {
+  return groups.map((group, index) => {
+    const open = keepOpen && keepOpen.size ? keepOpen.has(group.domain) : index === 0;
+    return `
     <div class="domain-group" data-domain-group="${esc(group.domain)}">
-      <button class="domain-head ${index === 0 ? "open" : ""}" data-domain-toggle>
+      <button class="domain-head top-${topSeverity(group)} ${open ? "open" : ""}" data-domain-toggle>
         <span class="domain-caret">›</span>
         <span class="domain-name mono">${esc(group.domain)}</span>
         <span class="domain-total">${group.total} 条</span>
         <span class="domain-sevs">${domainSevChips(group) || `<span class="domain-sev sev-info">提示 ${group.total}</span>`}</span>
         <span class="domain-latest mono">${group.latest ? esc(fmtTime(group.latest)) : "—"}</span>
       </button>
-      <div class="domain-body ${index === 0 ? "" : "hidden"}">
+      <div class="domain-body ${open ? "" : "hidden"}">
         <table class="finding-list">
           <thead><tr>
             <th class="col-idx">序号</th>
             <th>漏洞标题</th>
             <th class="col-time">输出时间</th>
             <th class="col-sev">危害程度</th>
+            <th class="col-act">操作</th>
           </tr></thead>
           <tbody>${findingRows(group.findings || [])}</tbody>
         </table>
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
+}
+
+// 这一页自动跟着模型跑：每 4 秒对一次签名，没变就不动 DOM（展开的、滚到的位置都留着）
+const FINDINGS_POLL_MS = 4000;
+
+function findingsSignature(groups) {
+  return groups
+    .map((group) => `${group.domain}:${group.total}:${(group.findings || []).map((item) => `${item.id}.${item.severity}`).join(",")}`)
+    .join("|");
+}
+
+function startFindingsWatch() {
+  stopFindingsWatch();
+  state.findingsTimer = setInterval(() => {
+    if (state.page !== "findings" || document.hidden) return;
+    loadFindings({ quiet: true }).catch(() => { /* 轮询失败不打扰：下一拍再试 */ });
+  }, FINDINGS_POLL_MS);
+}
+
+function stopFindingsWatch() {
+  if (state.findingsTimer) clearInterval(state.findingsTimer);
+  state.findingsTimer = null;
 }
 
 async function loadFindings(options = {}) {
@@ -1251,15 +1295,38 @@ async function loadFindings(options = {}) {
   if (query) params.set("q", query);
   params.set("source", "ai-agent");
   const groups = (await api(`/api/findings/domains?${params.toString()}`)) || [];
+  const total = groups.reduce((sum, group) => sum + (group.findings || []).length, 0);
+  const signature = findingsSignature(groups);
+  // 定时刷新：内容和上一拍一样就什么都不做，别把用户展开的那几条收回去
+  if (options.quiet && signature === state.findingsSig) {
+    const live = $("#finding-live");
+    if (live) live.classList.add("beat");
+    return;
+  }
+  // 记下哪些站点展开着、哪几条漏洞展开着，重画之后原样还原
+  const openDomains = new Set($$("#finding-table .domain-head.open").map((head) => head.closest("[data-domain-group]")?.dataset.domainGroup));
+  const expanded = new Set($$("#finding-table tr.finding-row.expanded").map((row) => row.dataset.finding));
+  const arrived = options.quiet ? total - (state.findingsTotal || 0) : 0;
+  state.findingsSig = signature;
+  state.findingsTotal = total;
   state.findingGroups = groups;
   state.findings = groups.flatMap((group) => group.findings || []);
-  const total = state.findings.length;
   $("#finding-count").textContent = total
     ? `${groups.length} 个域名 · 共 ${total} 条漏洞`
     : "共 0 条漏洞";
+  $("#finding-live").title = `上次刷新 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
   $("#finding-table").innerHTML = groups.length
-    ? renderFindingGroups(groups)
+    ? renderFindingGroups(groups, openDomains)
     : `<div class="empty-state" style="padding:26px 16px">暂无大模型输出的漏洞</div>`;
+  expanded.forEach((id) => {
+    const row = $(`#finding-table tr[data-finding="${id}"]`);
+    const detail = $(`#finding-table tr[data-expand="${id}"]`);
+    if (row && detail) {
+      detail.classList.remove("hidden");
+      row.classList.add("expanded");
+    }
+  });
+  if (arrived > 0) toast(`新到 ${arrived} 条漏洞`, "");
   $$("#finding-table [data-domain-toggle]").forEach((head) => head.addEventListener("click", () => {
     const body = head.nextElementSibling;
     if (!body) return;
@@ -1271,7 +1338,21 @@ async function loadFindings(options = {}) {
     detail.classList.toggle("hidden");
     row.classList.toggle("expanded", !detail.classList.contains("hidden"));
   }));
+  $$("#finding-table [data-del-finding]").forEach((btn) => btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    deleteFinding(Number(btn.dataset.delFinding), btn.dataset.delTitle || "").catch((e) => toast(e.message, "error"));
+  }));
   if (options.quiet) return;
+}
+
+// 删一条：只删这条记录，会话、扫描、资产、能力台账都不动——等于「这条结论不算数」
+async function deleteFinding(findingId, title = "") {
+  const label = title ? `「${title}」` : `#${findingId}`;
+  if (!confirm(`删除漏洞 ${label}？\n\n只删这一条记录；会话、扫描、资产都不动，报告里也不会再出现。`)) return false;
+  await api(`/api/findings/${findingId}`, { method: "DELETE" });
+  toast("已删除这条漏洞");
+  await loadFindings({ quiet: true });
+  return true;
 }
 
 async function openFinding(findingId) {
@@ -1302,11 +1383,24 @@ async function openFinding(findingId) {
           <div class="detail-section"><label>复现响应包</label><pre class="packet">${esc(finding.response_packet || "—")}</pre></div>
           <div class="detail-section"><label>修复建议</label><p>${esc(finding.remediation || "—")}</p></div>
         </div>`,
-      footer: `<button class="btn ghost" id="finding-close">关闭</button>`,
+      footer: `<button class="btn danger" id="finding-del">删除这条</button>
+               <button class="btn ghost" id="finding-close">关闭</button>`,
     });
     $("#finding-close", overlay).addEventListener("click", () => overlay.remove());
+    $("#finding-del", overlay).addEventListener("click", async () => {
+      const done = await deleteFinding(finding.id, finding.title).catch((e) => {
+        toast(e.message, "error");
+        return false;
+      });
+      if (done) overlay.remove();
+    });
   } catch (error) { toast(error.message, "error"); }
 }
+
+// 切回这个标签页时立刻补一次，不用等下一拍
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.page === "findings") loadFindings({ quiet: true }).catch(() => {});
+});
 
 $("#finding-severity").addEventListener("change", () => loadFindings().catch((e) => toast(e.message, "error")));
 $("#finding-search").addEventListener("keydown", (event) => { if (event.key === "Enter") loadFindings().catch((e) => toast(e.message, "error")); });

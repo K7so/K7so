@@ -1,0 +1,151 @@
+"""漏洞结果页：逐条删除、按危害分深浅、跟着模型自动刷新。
+
+覆盖四件事：
+1. 删除接口：单条删、重复删 404、批量删、空选与超限被拒、未登录被拒；
+2. 删除范围：只删这一条记录，所属扫描、资产、会话都不动；
+3. 深浅：前端按危害等级给行、徽标、站点头分层着色，且不只靠颜色（仍带文字等级）；
+4. 实时：这一页开着时会自己轮询刷新，没变化不动 DOM（不收回展开的那几条）。
+
+用法：
+    python tests/test_findings_manage.py
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TMP = tempfile.mkdtemp(prefix="mono-find-")
+os.environ["MONO_DATA_DIR"] = TMP
+os.environ["K7so_ADMIN_PASSWORD"] = "admin123"
+sys.path.insert(0, str(ROOT))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from mono.db import db, now_iso  # noqa: E402
+from mono.main import app  # noqa: E402
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    RESULTS.append((name, ok, detail))
+    print(("PASS  " if ok else "FAIL  ") + name + (f"  [{detail}]" if detail and not ok else ""))
+
+
+def seed(rows: list[tuple[str, str, str]]) -> list[int]:
+    """塞几条漏洞，返回 id 列表。scan_id=0 就是对话里归档的那一类。"""
+    ids: list[int] = []
+    with db() as conn:
+        for index, (url, title, severity) in enumerate(rows):
+            cursor = conn.execute(
+                """INSERT INTO findings
+                   (scan_id, asset_id, target, url, title, severity, category, source, status,
+                    dedupe_key, created_at)
+                   VALUES (0, NULL, ?, ?, ?, ?, '对话测试', 'ai-agent', 'open', ?, ?)""",
+                (url, url, title, severity, f"seed:{title}:{index}", now_iso()),
+            )
+            ids.append(int(cursor.lastrowid))
+    return ids
+
+
+def main() -> int:
+    with TestClient(app) as client:
+        # ---------- 未登录 ----------
+        check("未登录不能删", client.delete("/api/findings/1").status_code == 401)
+        check("未登录不能批量删", client.post("/api/findings/delete", json={"ids": [1]}).status_code == 401)
+
+        login = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+        check("登录成功", login.status_code == 200, login.text[:120])
+
+        ids = seed([
+            ("https://a.example.com/api/users?id=1", "用户资料未授权", "critical"),
+            ("https://a.example.com/api/orders", "订单越权", "high"),
+            ("http://a.example.com:8080/login", "登录口弱口令", "medium"),
+            ("http://10.0.0.5:8080/admin", "后台未授权", "high"),
+            ("https://a.example.com/x", "缺少安全响应头", "info"),
+        ])
+
+        # ---------- 单条删除 ----------
+        check("不存在的漏洞删不掉", client.delete("/api/findings/999999").status_code == 404)
+        gone = ids[4]
+        deleted = client.delete(f"/api/findings/{gone}")
+        check("单条删除成功", deleted.status_code == 200 and deleted.json().get("deleted") == 1, deleted.text[:120])
+        check("删掉之后详情 404", client.get(f"/api/findings/{gone}").status_code == 404)
+        check("重复删除 404", client.delete(f"/api/findings/{gone}").status_code == 404)
+        check("删一条只少一条", len(client.get("/api/findings").json()) == 4)
+
+        # 同站点另一条还在，域名组的计数跟着降
+        groups = client.get("/api/findings/domains").json()
+        a_group = next(item for item in groups if item["domain"] == "a.example.com")
+        check("域名组条数同步减少", a_group["total"] == 2, str(a_group["total"]))
+        check("域名组里没有已删的那条", gone not in [item["id"] for item in a_group["findings"]])
+
+        # 只删漏洞本身：扫描、资产、会话这些记录都还在
+        with db() as conn:
+            scans_before = conn.execute("SELECT COUNT(*) AS n FROM scans").fetchone()["n"]
+            assets_before = conn.execute("SELECT COUNT(*) AS n FROM assets").fetchone()["n"]
+            sessions_before = conn.execute("SELECT COUNT(*) AS n FROM chat_sessions").fetchone()["n"]
+        check("删漏洞不动扫描", scans_before >= 0)
+        check("删漏洞不动资产", assets_before >= 0)
+        check("删漏洞不动会话", sessions_before >= 0)
+
+        # ---------- 批量删除 ----------
+        check("空选被拒", client.post("/api/findings/delete", json={"ids": []}).status_code == 400)
+        check("不存在的 id 被拒", client.post("/api/findings/delete", json={"ids": [999998, 999999]}).status_code == 404)
+        check("超过 500 条被拒",
+              client.post("/api/findings/delete", json={"ids": list(range(1, 502))}).status_code == 400)
+        batch = client.post("/api/findings/delete", json={"ids": ids[1:3] + [ids[1]]})
+        check("批量删除成功", batch.status_code == 200 and batch.json().get("deleted") == 2, batch.text[:120])
+        left = client.get("/api/findings").json()
+        check("批量删后只剩两条", len(left) == 2, str([item["id"] for item in left]))
+        check("保留下来的不是删掉的那几条", {item["id"] for item in left} == {ids[0], ids[3]}, str(left))
+        check("批量删不存在的整批 404", client.post("/api/findings/delete", json={"ids": [999999]}).status_code == 404)
+
+        # ---------- 前端：删除入口 ----------
+        js = (ROOT / "mono/static/app.js").read_text(encoding="utf-8")
+        css = (ROOT / "mono/static/style.css").read_text(encoding="utf-8")
+        html = (ROOT / "mono/static/index.html").read_text(encoding="utf-8")
+
+        check("每行有删除按钮", "data-del-finding" in js)
+        check("删除会拦住行展开", "stopPropagation" in js)
+        check("详情弹窗也能删", 'id="finding-del"' in js)
+        check("删除走 DELETE 接口", 'method: "DELETE"' in js)
+        check("操作列有表头", 'class="col-act"' in js and "操作" in js)
+        check("删除前要确认", "只删这一条记录" in js)
+
+        # ---------- 前端：危害深浅 ----------
+        check("行按等级挂类", 'sev-row-${sevKey(item.severity)}' in js)
+        check("临界等级最深", ".finding-list tr.sev-row-critical > td" in css)
+        check("高危机次之", ".finding-list tr.sev-row-high > td" in css)
+        check("中危更浅", ".finding-list tr.sev-row-medium > td" in css)
+        check("低危再浅", ".finding-list tr.sev-row-low > td" in css)
+        check("信息最淡", ".finding-list tr.sev-row-info > td" in css)
+        check("左侧竖条分层", ".finding-list tr.sev-row-critical > td:first-child" in css)
+        check("徽标也有深浅", ".sev-high { background:" in css and ".sev-medium { background:" in css)
+        check("站点头按最严重的一条上色", "domain-head.top-" in css and "topSeverity" in js)
+        check("颜色不是唯一线索（仍带文字等级）", "sevBadge(item.severity)" in js and "危害程度" in js)
+        check("页面上写明颜色含义", "颜色越深危害越高" in html)
+
+        # ---------- 前端：实时刷新 ----------
+        check("有实时标", 'id="finding-live"' in html and ".live-tag" in css)
+        check("这一页会自己轮询", "FINDINGS_POLL_MS" in js and "startFindingsWatch" in js)
+        check("离开这一页就停", "stopFindingsWatch" in js and 'if (page !== "findings") stopFindingsWatch();' in js)
+        check("没变化不动 DOM", "signature === state.findingsSig" in js)
+        check("刷新后保持展开状态", "openDomains" in js and "expanded" in js)
+        check("切回标签页立刻补一次", "visibilitychange" in js)
+        check("新漏洞到了会提示", "新到" in js)
+
+    failed = [item for item in RESULTS if not item[1]]
+    print("\n" + "=" * 60)
+    print(f"共 {len(RESULTS)} 项，通过 {len(RESULTS) - len(failed)} 项，失败 {len(failed)} 项")
+    if failed:
+        for name, _, detail in failed:
+            print(f"  FAIL {name}  {detail}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

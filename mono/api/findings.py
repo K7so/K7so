@@ -20,6 +20,11 @@ class StatusIn(BaseModel):
     status: Literal["open", "confirmed", "fixed", "accepted", "false_positive"]
 
 
+class DeleteIn(BaseModel):
+    # 批量删除的上限：一次删几百条是清数据，不是整理结果
+    ids: list[int] = []
+
+
 @router.get("")
 async def list_findings(
     scan_id: int | None = None,
@@ -151,3 +156,45 @@ async def update_status(finding_id: int, payload: StatusIn, user=Depends(get_cur
         f"漏洞 #{finding_id}「{row['title']}」状态变更为 {payload.status}",
     )
     return {"ok": True}
+
+
+@router.delete("/{finding_id}")
+async def delete_finding(finding_id: int, user=Depends(get_current_user)):
+    """删掉一条漏洞记录。
+
+    只删这条记录本身：它所属的会话、扫描、资产、能力台账都不动——
+    那条漏洞是模型跑出来的结论，删掉等于「这条不算数」，重跑一次才会再出现。
+    """
+    with db() as conn:
+        row = conn.execute(
+            "SELECT title, target FROM findings WHERE id=?", (finding_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="漏洞记录不存在")
+        conn.execute("DELETE FROM findings WHERE id=?", (finding_id,))
+    audit(
+        user.get("u", ""),
+        "finding_delete",
+        f"删除漏洞 #{finding_id}「{row['title']}」（{row['target'] or '未标注目标'}）",
+    )
+    return {"ok": True, "deleted": 1}
+
+
+@router.post("/delete")
+async def delete_findings(payload: DeleteIn, user=Depends(get_current_user)):
+    """批量删除：整理结果时一次清掉选中的几条。"""
+    ids = sorted({int(item) for item in payload.ids if int(item) > 0})
+    if not ids:
+        raise HTTPException(status_code=400, detail="没有选中要删除的漏洞")
+    if len(ids) > 500:
+        raise HTTPException(status_code=400, detail="一次最多删 500 条，分批来")
+    marks = ",".join("?" for _ in ids)
+    with db() as conn:
+        found = conn.execute(
+            f"SELECT COUNT(*) AS n FROM findings WHERE id IN ({marks})", tuple(ids)
+        ).fetchone()["n"]
+        if not found:
+            raise HTTPException(status_code=404, detail="这些漏洞记录都不存在")
+        conn.execute(f"DELETE FROM findings WHERE id IN ({marks})", tuple(ids))
+    audit(user.get("u", ""), "finding_delete", f"批量删除 {found} 条漏洞记录")
+    return {"ok": True, "deleted": int(found)}

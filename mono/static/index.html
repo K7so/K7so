@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>K7so // Agent 自动化渗透测试平台</title>
-<link rel="stylesheet" href="/static/style.css?v=20261203d">
+<link rel="stylesheet" href="/static/style.css?v=20261203e">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
       <span>仅限已授权资产的渗透测试</span>
     </div>
   </div>
-  <div class="login-meta">K7so v3.7.8 · AUTHORIZED USE ONLY</div>
+  <div class="login-meta">K7so v3.7.9 · AUTHORIZED USE ONLY</div>
 </div>
 
 <div id="disclaimer-screen" class="login-screen hidden">
@@ -392,7 +392,7 @@
     <!-- 04 漏洞 -->
     <section class="page hidden" id="page-findings">
       <div class="page-head">
-        <div><h1>漏洞结果</h1><p>以域名为单位统计：一个站点一行，先看这家的漏洞条数与等级分布；模型确认一条就在对话里实时出现，点任意一条展开 URL、请求包、响应包与文字解释。泄露类只收录「正常用户看不到」的信息——页面上本来就公开的不算。</p></div>
+        <div><h1>漏洞结果</h1><p>以域名为单位统计：一个站点一行，先看这家的漏洞条数与等级分布；模型确认一条就在对话里实时出现，这一页也跟着自动刷新，不用手动刷。点任意一条展开 URL、请求包、响应包与文字解释；填错的、跑歪的可以逐条删掉。行底色按危害分深浅——严重最深、逐级变浅、信息最淡。泄露类只收录「正常用户看不到」的信息——页面上本来就公开的不算。</p></div>
         <div class="actions">
           <select class="input" id="finding-severity">
             <option value="">全部等级</option>
@@ -406,7 +406,13 @@
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span id="finding-count">共 0 条漏洞</span><span class="hint">GROUPED BY DOMAIN</span></div>
+        <div class="panel-head">
+          <span id="finding-count">共 0 条漏洞</span>
+          <span class="panel-head-right">
+            <span class="live-tag" id="finding-live"><i></i>实时</span>
+            <span class="hint">GROUPED BY DOMAIN · 颜色越深危害越高</span>
+          </span>
+        </div>
         <div class="table-wrap" id="finding-table"></div>
       </div>
     </section>
@@ -635,7 +641,7 @@
 
 <div id="modal-root"></div>
 <div id="toast" class="toast"></div>
-<script src="/static/app.js?v=20261203d"></script>
-<script src="/static/duo.js?v=20261203d"></script>
+<script src="/static/app.js?v=20261203e"></script>
+<script src="/static/duo.js?v=20261203e"></script>
 </body>
 </html>
