@@ -3272,9 +3272,12 @@ function handleChatEvent(event) {
       const messages = state.chatMessages;
       const last = messages[messages.length - 1];
       const replacing = last && last.role === "progress" && last.level === "loading";
+      const same = last && last.role === "progress" && String(last.content || "") === text;
       if (replacing) {
         messages[messages.length - 1] = { role: "progress", content: text, level };
-      } else {
+      } else if (!same) {
+        // 同一句紧挨着又来一遍：服务端已经按「一次任务只播一次」挡掉了，
+        // 这里再兜一层，双重连接 / 重连补发也不会变成两行一样的字
         messages.push({ role: "progress", content: text, level });
       }
     }

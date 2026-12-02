@@ -447,10 +447,15 @@ def _collapse_progress(messages: list[dict]) -> list[dict]:
         if role == "tool":
             continue
         if role == "progress":
+            content = str(item.get("content") or "")
             level = _progress_item_level(item)
             item["level"] = level
             prev = out[-1] if out else None
             prev_is_progress = bool(prev) and prev.get("role") == "progress"
+            # 旧版本在跨轮重复播报时会把同一句连着存好几遍：回放只留一条，
+            # 不然打开历史记录还是四条一模一样的「关键发现」
+            if prev_is_progress and str(prev.get("content") or "") == content:
+                continue
             # 只有一种合并：「正在读取记忆」等它读完后，被紧跟的那条结果顶掉。
             # 反过来（结果已经出来、又来了条 loading）不能顶——那会把上一条真进展吃掉，
             # 回放就比实时少了几行，用户看到的就是「刷新之后过程不见了」。
@@ -720,6 +725,10 @@ async def _auto_loop(session_id: int, username: str, provider: str, max_rounds: 
     idle = 0
     note = ""
     retried = 0
+    # 同一个任务里说过的进展：跨轮共享，同一个请求反复失败时不会一圈圈重播同一句
+    chain_seen: set[str] = set()
+    # 连续几轮「一句新的都没有、全在重复上一轮」：这是原地打转，不是往前走
+    repeat_rounds = 0
     # 闸门一：没收到用户任务的栏，谁也不许开工。
     # 同伴同步过来的进展只是情报，不是「可以自己找活干」的许可。
     if not has_user_task(session_id):
@@ -736,10 +745,21 @@ async def _auto_loop(session_id: int, username: str, provider: str, max_rounds: 
         failed = False
         # 这一轮到底动了几次手：由引擎回填，比只在库里找痕迹可靠
         # （有些工具不落审计，只看库会把「刚测完一轮」误判成空转）
-        stats: dict[str, Any] = {"tool_calls": 0, "test_actions": 0, "tools": []}
+        stats: dict[str, Any] = {
+            "tool_calls": 0,
+            "test_actions": 0,
+            "tools": [],
+            "new_lines": 0,
+            "repeat_lines": 0,
+        }
         try:
             async for event in run_agent(
-                session_id, username, provider, resume_note=note, stats=stats
+                session_id,
+                username,
+                provider,
+                resume_note=note,
+                stats=stats,
+                seen_lines=chain_seen,
             ):
                 kind = event.get("type")
                 if kind in ("cancelled", "stopped"):
@@ -842,6 +862,24 @@ async def _auto_loop(session_id: int, username: str, provider: str, max_rounds: 
         )
         cap = _idle_cap(ledger_open)
         idle = 0 if moved else idle + 1
+        # 原地打转：这一轮确实动了手（不是空转），但一句话都没说出新的——
+        # 全是上一轮说过的，说明它在反复打同一个打不通的请求。
+        # 以前这种轮次会被当成「有动作」，一轮轮接下去，用户看到的就是
+        # 同一条「关键发现」连着出现四次。连续两轮这样就直接停，说清楚停在哪。
+        new_lines = int(stats.get("new_lines") or 0)
+        repeat_lines = int(stats.get("repeat_lines") or 0)
+        if calls > 0 and new_lines == 0 and repeat_lines > 0:
+            repeat_rounds += 1
+        else:
+            repeat_rounds = 0
+        if repeat_rounds >= 2:
+            yield _auto_end(
+                session_id,
+                "连续两轮都在重复上一轮的进展、没有新结论（多半是同一个请求反复失败），先停下；"
+                "换个方向、补一条信息，或者直接把报错贴给我，再发一句话我接着做",
+                round_index,
+            )
+            return
         if cap and idle >= cap:
             reason = f"连续 {idle} 轮没有实质动作（只查不干或干脆没调工具），先停下"
             if summary_now["pending"]:

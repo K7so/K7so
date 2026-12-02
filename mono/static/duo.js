@@ -538,8 +538,9 @@ function duoEvent(key, event) {
     if (text) {
       const last = messages[messages.length - 1];
       const replacing = last && last.role === "progress" && last.level === "loading";
+      const same = last && last.role === "progress" && String(last.content || "") === text;
       if (replacing) messages[messages.length - 1] = { role: "progress", content: text, level };
-      else messages.push({ role: "progress", content: text, level });
+      else if (!same) messages.push({ role: "progress", content: text, level });
     }
     lane.typing = "继续下一步";
     lane.typingAt = Date.now();

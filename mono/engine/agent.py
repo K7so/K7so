@@ -5007,6 +5007,7 @@ async def _run_agent(
     approved: set[str] | None = None,
     token: "RunToken | None" = None,
     stats: dict[str, Any] | None = None,
+    seen_lines: set[str] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     llm = pick_llm(provider)
     if llm is None:
@@ -5155,8 +5156,10 @@ async def _run_agent(
     hard_stop = False
     last_progress = ""
     # 同一句话一次任务里只播一次：模型绕圈、反复跑同一个脚本时，
-    # 「脚本跑完（退出码 0），继续下一步」会一条条刷屏，看着像卡进了循环
-    seen_progress: set[str] = set()
+    # 「脚本跑完（退出码 0），继续下一步」会一条条刷屏，看着像卡进了循环。
+    # 自动继续时这个集合由上层传进来、跨轮共享——否则每一轮都从头数，
+    # 同一个失败请求跑四轮就在界面上出现四条一模一样的「关键发现」。
+    seen_progress: set[str] = seen_lines if seen_lines is not None else set()
     seen_evidence: set[str] = set()
     used_tools: set[str] = set()
     # 动手次数：只数真正朝目标发请求 / 跑脚本的调用，用来说明「到底验了多少」
@@ -5902,11 +5905,17 @@ async def _run_agent(
                     progress_log.append(line)
                     _save_message(session_id, "progress", line, level)
                     yield {"type": "progress", "content": line, "level": level}
+                    if stats is not None:
+                        stats["new_lines"] = int(stats.get("new_lines") or 0) + 1
                     stall_steps = 0
                 else:
                     # 播报词重复不等于空转：这一步的工具确实执行了（可能就是又登记了一项能力）。
                     # 以前这里算一次空转，连报几项结论就被判「没有新结果」直接收口，
                     # 表现出来就是台账才 6/58 就收尾。
+                    # 只数「模型自己又在说同一句」：工具结果自动拼出来的那句
+                    # （「已盘点平台现状」这类）每轮一样是正常的，不该算原地打转
+                    if line and stats is not None and str(content or "").strip():
+                        stats["repeat_lines"] = int(stats.get("repeat_lines") or 0) + 1
                     stall_steps = 0
             else:
                 # 一个工具都没真跑（全部被去重缓存挡回）：这一步是空转
@@ -6208,6 +6217,7 @@ async def run_agent(
     resume_note: str = "",
     approved: set[str] | None = None,
     stats: dict[str, Any] | None = None,
+    seen_lines: set[str] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """对外入口：登记活跃会话与取消凭据，使用户在 AI 思考期间也能插话、随时能停。"""
     key = int(session_id)
@@ -6219,7 +6229,7 @@ async def run_agent(
     session_ctx = set_tool_session(key)
     try:
         async for event in _run_agent(
-            session_id, username, provider, resume_note, approved, token, stats
+            session_id, username, provider, resume_note, approved, token, stats, seen_lines
         ):
             yield event
     finally:
