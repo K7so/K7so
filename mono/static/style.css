@@ -1514,17 +1514,55 @@ td.mono-cell, td .mono { font-size: 14px; }
 
 .duo-body {
   flex: 1; min-height: 0; display: grid;
-  grid-template-columns: minmax(0, 1fr) 292px minmax(0, 1fr);
+  grid-template-columns: 158px minmax(0, 1fr) 320px;
   gap: 0;
 }
-/* 两栏紧挨着：相邻边框叠成一条，不要 2px 的双线 */
+/* 三块紧挨着：相邻边框叠成一条，不要 2px 的双线 */
 .duo-body > * + * { margin-left: -1px; }
-/* 第一栏左边贴着侧栏，那条线由侧栏画过了 */
-.duo-body > .duo-lane:first-child { border-left: 0; }
 .duo-lane {
-  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  display: none; flex-direction: column; min-width: 0; min-height: 0;
   border: 1px solid var(--line); border-top: 0; background: rgba(6,11,17,.94);
 }
+/* 一个页面只摆一个会话：A、B 住在同一个舞台里，只让选中的那一栏占位 */
+.duo-lane.active { display: flex; }
+.duo-stage { display: flex; min-width: 0; min-height: 0; }
+.duo-stage > .duo-lane { flex: 1; }
+
+/* 左边一列测试者：点谁就把谁的工作过程摆到中间 */
+.duo-rail {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px;
+  min-width: 0; min-height: 0; overflow-y: auto;
+  border: 1px solid var(--line); border-top: 0; border-left: 0;
+  background: rgba(8,14,21,.94);
+}
+.duo-tab {
+  display: grid; gap: 4px; width: 100%; flex: none; padding: 9px 9px 8px;
+  text-align: left; cursor: pointer; font-family: var(--sans);
+  border: 1px solid var(--line); background: transparent; color: var(--muted);
+  transition: border-color .15s, background .15s, color .15s;
+}
+.duo-tab:hover { border-color: var(--accent-line); color: var(--text); }
+.duo-tab.active {
+  color: var(--text); border-color: var(--accent-line); background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.duo-tab.off { opacity: .6; }
+.duo-tab-top { display: flex; align-items: center; gap: 6px; }
+.duo-tab-name { font-size: 12.5px; letter-spacing: .02em; }
+.duo-tab-dot { width: 6px; height: 6px; margin-left: auto; background: #3a4652; }
+.duo-tab.active .duo-tab-dot { background: var(--accent); }
+.duo-tab.run .duo-tab-dot {
+  background: var(--accent); box-shadow: 0 0 6px rgba(53,214,240,.8);
+  animation: duo-blink 1.2s ease-in-out infinite;
+}
+@keyframes duo-blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+.duo-tab-model {
+  font-family: var(--mono); font-size: 9.5px; color: var(--dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.duo-tab-state { font-family: var(--mono); font-size: 9.5px; letter-spacing: .04em; color: var(--muted); }
+.duo-tab.active .duo-tab-state { color: var(--accent); }
+.duo-rail-hint { margin: 2px 0 0; font-size: 10.5px; line-height: 1.5; color: var(--dim); }
 .duo-lane-head {
   position: relative;
   display: flex; align-items: center; gap: 8px; padding: 9px 12px;
@@ -1673,15 +1711,20 @@ td.mono-cell, td .mono { font-size: 14px; }
 .history-main small { font-family: var(--mono); font-size: 10.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 1280px) {
-  .duo-body { grid-template-columns: minmax(0, 1fr) 240px minmax(0, 1fr); }
+  .duo-body { grid-template-columns: 150px minmax(0, 1fr) 260px; }
   .duo-dir .input { width: min(220px, 24vw); }
 }
 @media (max-width: 1000px) {
   #page-chat .duo-shell { height: auto; }
-  .duo-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .duo-body { grid-template-columns: minmax(0, 1fr); }
+  .duo-body > * + * { margin-left: 0; margin-top: -1px; }
+  .duo-rail { flex-direction: row; border-left: 1px solid var(--line); }
+  .duo-tab { flex: 1; }
+  .duo-rail-hint { display: none; }
+  .duo-stage { min-height: 52vh; }
   .duo-lane { min-height: 52vh; }
   .duo-lane-menu { width: 100%; left: 0; right: 0; }
-  .duo-peer { grid-column: 1 / -1; min-height: 220px; order: 3; }
+  .duo-peer { min-height: 220px; }
   .duo-dir .input { width: 100%; }
 }
 

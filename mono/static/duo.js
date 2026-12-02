@@ -10,6 +10,7 @@ const DUO = {
   notes: [],
   lastNote: 0,
   timer: 0,
+  tab: "a",
 };
 
 function duoEl(key) {
@@ -98,11 +99,38 @@ async function duoSetLaneActive(key, on) {
       body: key === "a" ? { active_a: !!on } : { active_b: !!on },
     });
     DUO.pair = pair;
-    toast(on ? `${key.toUpperCase()} 栏已开启` : `${key.toUpperCase()} 栏已关闭，只剩另一栏干活`);
+    toast(on ? `测试者${key.toUpperCase()} 已开启` : `测试者${key.toUpperCase()} 已关闭，只剩另一边干活`);
   } catch (error) {
     lane.active = !on;
     duoApplyActive(key);
     toast(error.message, "error");
+  }
+}
+
+/* 一个页面只摆一个会话：点「测试者A / 测试者B」，中间换成谁的工作过程 */
+function duoShowLane(key, focus) {
+  const want = key === "b" ? "b" : "a";
+  DUO.tab = want;
+  document.querySelectorAll("#duo-stage .duo-lane").forEach((box) => {
+    box.classList.toggle("active", box.dataset.lane === want);
+  });
+  document.querySelectorAll("[data-lane-tab]").forEach((tab) => {
+    const on = tab.dataset.laneTab === want;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", String(on));
+  });
+  try { localStorage.setItem("duo.tab", want); } catch (error) { /* 隐身模式忽略 */ }
+  // 藏起来的时候量不到高度，切回来要重新贴到底
+  const lane = DUO.lanes[want];
+  if (lane && lane.sessionId) duoRender(want, "bottom");
+  if (focus) document.getElementById(`duo-${want}-input`)?.focus();
+}
+
+function duoStoredTab() {
+  try {
+    return localStorage.getItem("duo.tab") === "b" ? "b" : "a";
+  } catch (error) {
+    return "a";
   }
 }
 
@@ -176,7 +204,7 @@ async function duoStopLane(key) {
   lane.typing = "";
   duoSetState(key);
   duoRender(key, "");
-  toast(`${key.toUpperCase()} 栏已停止`);
+  toast(`测试者${key.toUpperCase()} 已停止`);
 }
 
 function duoSetState(key) {
@@ -197,6 +225,16 @@ function duoSetState(key) {
   if (stop) stop.classList.toggle("hidden", !(running && !off));
   // hidden 要跟着 className 一起写：整串覆盖会把隐藏状态冲掉
   chip.className = `duo-state${running ? " on" : ""}${ready ? "" : " hidden"}`;
+  // 左轨跟着栏头一起变：谁知道谁在跑、谁被关掉，不用切过去看
+  const tab = document.getElementById(`duo-${key}-tab`);
+  if (tab) {
+    tab.classList.toggle("run", running);
+    tab.classList.toggle("off", off);
+  }
+  const tabState = document.getElementById(`duo-${key}-tabstate`);
+  if (tabState) tabState.textContent = chip.textContent;
+  const tabModel = document.getElementById(`duo-${key}-tabmodel`);
+  if (tabModel) tabModel.textContent = lane.modelName || "未选模型";
 }
 
 /* 模型下拉：选项来自 API 中心已经配好并检测通过的那些 */
@@ -380,7 +418,7 @@ function duoRender(key, anchor) {
   if (!lane || !box) return;
   if (!lane.sessionId) {
     box.innerHTML = duoReadyProviders().length
-      ? `<div class="chat-empty duo-empty"><p>${esc(lane.modelName || "这一栏")} 已就位。写一句话就开始，两栏各跑各的，中间会显示它们互相说了什么。</p></div>`
+      ? `<div class="chat-empty duo-empty"><p>${esc(lane.modelName || "这一栏")} 已就位。写一句话就开始；点左边的人切过去看他的过程，右边是两边互相交代的记录。</p></div>`
       : `<div class="chat-empty duo-empty"><p>没有可用模型</p></div>`;
     return;
   }
@@ -728,6 +766,7 @@ function duoDraft() {
   });
   const dir = document.getElementById("duo-workdir");
   if (dir) dir.value = duoStoredDir();
+  duoShowLane(duoStoredTab());
   duoRenderNotes([]);
   duoRenderFiles([]);
 }
@@ -1029,21 +1068,35 @@ async function duoOpenPair(pairId) {
   });
   duoRenderNotes();
   duoRenderFiles([]);
+  duoShowLane(duoStoredTab());
   duoOpenHistory(false);
   if (!DUO.timer) DUO.timer = setInterval(duoPollNotes, 1500);
   duoPollNotes().catch(() => {});
   duoRefreshHistory().catch(() => {});
 }
 
-/* 新开一组：界面清空回到草稿态，上一组留在历史里，随时能点回去 */
-async function duoNewDraft() {
-  if (DUO.pair && (DUO.lanes.a?.running || DUO.lanes.b?.running)) {
-    await duoStopAll().catch(() => {});
+/* 新建会话：当前这一组连对话带协同记录一起删掉，不进历史——就是「永久清空」 */
+async function duoNewSession() {
+  const pair = DUO.pair;
+  if (!pair) {
+    duoDraft();
+    await duoRefreshHistory().catch(() => {});
+    document.getElementById("duo-a-input")?.focus();
+    return;
   }
-  if (DUO.pair?.workdir) duoStoreDir(DUO.pair.workdir);
+  const sure = window.confirm("新建会话会把当前这一组的对话、协同记录一起删掉，永久清空，不进历史。继续？");
+  if (!sure) return;
+  if (pair.workdir) duoStoreDir(pair.workdir);
+  if (DUO.lanes.a?.running || DUO.lanes.b?.running) await duoStopAll().catch(() => {});
+  await api(`/api/chat/pairs/${pair.id}`, { method: "DELETE" });
+  DUO.pair = null;
+  DUO.notes = [];
+  DUO.lastNote = 0;
   duoDraft();
+  duoShowLane("a", true);
   await duoRefreshHistory().catch(() => {});
   document.getElementById("duo-a-input")?.focus();
+  toast("已新建会话，上一组的内容已永久清空");
 }
 
 async function duoSaveWorkdir() {
@@ -1220,8 +1273,11 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  document.querySelectorAll("[data-lane-tab]").forEach((tab) => {
+    tab.addEventListener("click", () => duoShowLane(tab.dataset.laneTab, true));
+  });
   document.getElementById("duo-new").addEventListener("click", () => {
-    duoNewDraft().catch((error) => toast(error.message, "error"));
+    duoNewSession().catch((error) => toast(error.message, "error"));
   });
   document.getElementById("duo-stop").addEventListener("click", () => {
     duoStopAll().catch((error) => toast(error.message, "error"));
