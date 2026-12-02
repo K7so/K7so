@@ -939,23 +939,29 @@ body.chat-page .topbar { display: none; }
 /* 以域名为单位：一行一个站点，展开才看这家下面的具体漏洞，不再是一长串平铺 */
 .domain-group { border-bottom: 1px solid var(--line); }
 .domain-group:last-child { border-bottom: 0; }
+/* 三级层次靠三样东西同时递进：底色（一级最亮、三级最暗）、缩进（0 / 22px / 76px）、字号。
+   一级 = 域名，做成「分组标题」：满宽、最亮的实底、左侧 4px 等级条、名称加粗。 */
 .domain-head {
   display: flex; align-items: center; gap: 12px; width: 100%;
-  background: transparent; border: 0; padding: 12px 16px; cursor: pointer;
-  font-family: var(--sans); font-size: 12.5px; color: var(--text); text-align: left;
+  background: #1b2d3c; border: 0; border-top: 1px solid #33506a;
+  border-bottom: 2px solid transparent;
+  padding: 13px 16px 13px 18px; cursor: pointer;
+  font-family: var(--sans); font-size: 13px; color: var(--text); text-align: left;
+  transition: background .15s;
 }
-.domain-head:hover { background: rgba(53,214,240,.05); }
-/* 站点这一层只给「最轻的一档底色」：越往下（具体漏洞）颜色越深，层级一眼分得开 */
-.domain-head.top-critical { box-shadow: inset 3px 0 0 #2f7dff; background: rgba(47,125,255,.055); }
-.domain-head.top-high { box-shadow: inset 3px 0 0 #35d6f0; background: rgba(53,214,240,.045); }
-.domain-head.top-medium { box-shadow: inset 3px 0 0 #5aa0dc; background: rgba(90,160,220,.03); }
-.domain-head.top-low { box-shadow: inset 3px 0 0 #35506a; }
-.domain-head.top-info { box-shadow: inset 3px 0 0 #223444; }
-.domain-head.top-critical:hover { background: rgba(47,125,255,.1); }
-.domain-head.top-high:hover { background: rgba(53,214,240,.08); }
+.domain-group:first-child .domain-head { border-top: 0; }
+.domain-head.open { border-bottom: 2px solid rgba(53,214,240,.18); }
+/* 域名这一层不跟着等级染色（染了会和高危/严重的行混成一片），
+   只留 4px 等级条表示「这家最重的一条」；底色统一是最亮的中性层 */
+.domain-head.top-critical { box-shadow: inset 4px 0 0 #2f7dff; }
+.domain-head.top-high { box-shadow: inset 4px 0 0 #35d6f0; }
+.domain-head.top-medium { box-shadow: inset 4px 0 0 #5aa0dc; }
+.domain-head.top-low { box-shadow: inset 4px 0 0 #35506a; }
+.domain-head.top-info { box-shadow: inset 4px 0 0 #223444; }
+.domain-head:hover { background: #22384b; }
 .domain-caret { color: var(--dim); font-family: var(--mono); font-size: 13px; transition: transform .16s; }
 .domain-head.open .domain-caret { transform: rotate(90deg); color: var(--accent); }
-.domain-name { font-size: 13px; color: var(--accent); letter-spacing: .02em; }
+.domain-name { font-size: 14px; font-weight: 600; color: #8beeff; letter-spacing: .02em; }
 .domain-total { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
 .domain-sevs { display: flex; gap: 6px; flex-wrap: wrap; }
 .domain-sev {
@@ -968,7 +974,20 @@ body.chat-page .topbar { display: none; }
 .domain-sev.sev-low { background: rgba(88,112,133,.1); border-color: #35506a; color: var(--muted); }
 .domain-sev.sev-info { border-color: #223444; color: var(--dim); }
 .domain-latest { margin-left: auto; font-size: 10px; color: var(--dim); }
-.domain-body { background: #040b12; border-top: 1px solid var(--line); }
+/* 二级 = 漏洞行：整体往右缩一格（22px），底色比一级暗——这一块「属于」上面那个域名。
+   左侧那条 1px 淡线是从域名名字底下引下来的，把父子关系连起来。 */
+.domain-body {
+  background: #050b12;
+  border: 1px solid #22374a;
+  border-top-color: #2a4356;
+  /* 左边缩进 42px：域名文字在 18px、漏洞行从 57px 起，台阶差 39px，
+     不用看颜色也知道「这些行属于上面那个域名」 */
+  margin: 0 14px 12px 42px;
+  padding: 0 14px 10px 14px;
+}
+/* 列名条跟着二级走，别在「域名」和「漏洞」中间横插一块跟页面一样黑的条 */
+.finding-list thead th { background: #0a1521; border-bottom: 1px solid #16232f; }
+.finding-list thead th:first-child { padding-left: 10px; }
 .finding-list { width: 100%; border-collapse: collapse; }
 .finding-list th.col-idx { width: 78px; }
 .finding-list th.col-time { width: 170px; }
@@ -976,21 +995,29 @@ body.chat-page .topbar { display: none; }
 .finding-list th.col-act, .finding-list td.col-act { width: 66px; text-align: right; }
 /* 危害等级 = 颜色深度：严重最深、逐级变浅、信息最淡。
    底色落在 td 上而不是 tr 上，展开态、hover 都不会把这一层的颜色盖掉。 */
-.finding-list tr.sev-row-critical > td { background: rgba(47,125,255,.22); border-bottom-color: rgba(47,125,255,.34); }
-.finding-list tr.sev-row-high > td { background: rgba(53,214,240,.115); border-bottom-color: rgba(53,214,240,.24); }
-.finding-list tr.sev-row-medium > td { background: rgba(90,160,220,.07); }
-.finding-list tr.sev-row-low > td { background: rgba(88,112,133,.05); }
+.finding-list tr.sev-row-critical > td { background: rgba(47,125,255,.12); border-bottom-color: rgba(47,125,255,.26); }
+.finding-list tr.sev-row-high > td { background: rgba(53,214,240,.055); border-bottom-color: rgba(53,214,240,.16); }
+.finding-list tr.sev-row-medium > td { background: rgba(90,160,220,.05); }
+.finding-list tr.sev-row-low > td { background: rgba(88,112,133,.035); }
 .finding-list tr.sev-row-info > td { background: transparent; }
 .finding-list tr.sev-row-critical > td:first-child { border-left: 3px solid #2f7dff; }
 .finding-list tr.sev-row-high > td:first-child { border-left: 3px solid #35d6f0; }
 .finding-list tr.sev-row-medium > td:first-child { border-left: 3px solid #5aa0dc; }
 .finding-list tr.sev-row-low > td:first-child { border-left: 3px solid #35506a; }
 .finding-list tr.sev-row-info > td:first-child { border-left: 3px solid #223444; }
-.finding-list tr.sev-row-critical:hover > td { background: rgba(47,125,255,.3); }
-.finding-list tr.sev-row-high:hover > td { background: rgba(53,214,240,.17); }
+.finding-list tr.sev-row-critical:hover > td { background: rgba(47,125,255,.2); }
+.finding-list tr.sev-row-high:hover > td { background: rgba(53,214,240,.12); }
 .finding-list tr.sev-row-medium:hover > td { background: rgba(90,160,220,.1); }
 .finding-list tr.sev-row-low:hover > td { background: rgba(88,112,133,.08); }
 .finding-list tr.finding-row.expanded { background: transparent; }
+/* 行首的展开指示：收起是 ›，展开转成 ˅，配合颜色变亮，一眼知道哪一行开着 */
+.row-idx { white-space: nowrap; }
+.row-caret {
+  display: inline-block; width: 12px; color: var(--dim); font-size: 13px; line-height: 1;
+  transition: transform .16s, color .16s;
+}
+.finding-row.expanded .row-caret { transform: rotate(90deg); color: var(--accent); }
+.finding-row.expanded > td:first-child { border-left-width: 4px; }
 /* 行内删除：平时只留一个安静的描边，鼠标上来才变红，避免整页都是红按钮 */
 .row-del {
   border: 1px solid var(--line); background: transparent; color: var(--dim);
@@ -999,18 +1026,49 @@ body.chat-page .topbar { display: none; }
 }
 .row-del:hover { color: #ff8ba0; border-color: rgba(255,139,160,.5); background: rgba(255,139,160,.1); }
 .finding-list tr.finding-row.expanded td { border-bottom-color: transparent; }
-.finding-expand td { padding: 0; background: #040b12; border-bottom: 1px solid var(--line); }
-/* 展开区接着上一条的等级底色往下走一档：看得出「这块属于上一条」，又不抢内容 */
-.finding-expand.sev-expand-critical > td { background: rgba(47,125,255,.1); }
-.finding-expand.sev-expand-high > td { background: rgba(53,214,240,.055); }
-.finding-expand.sev-expand-medium > td { background: rgba(90,160,220,.035); }
-.finding-expand.sev-expand-critical > td:first-child { border-left: 3px solid rgba(47,125,255,.55); }
-.finding-expand.sev-expand-high > td:first-child { border-left: 3px solid rgba(53,214,240,.45); }
-.finding-expand.sev-expand-medium > td:first-child { border-left: 3px solid rgba(90,160,220,.35); }
-.finding-expand.sev-expand-low > td:first-child { border-left: 3px solid rgba(53,80,106,.6); }
-.finding-expand.sev-expand-info > td:first-child { border-left: 3px solid rgba(34,52,68,.6); }
-.finding-expand-body { padding: 4px 16px 18px; }
+/* ---------- 展开的详情：比行更暗、往里缩一格 ----------
+   三级必须一眼分开：站点头（最浅、满宽）→ 漏洞行（带等级底、左侧竖条）
+   → 展开详情（最暗、从标题列起往里缩、左边一条引导线）。
+   以前展开区跟行差不多亮、又顶在最左边，两层糊成一片，看着像同一行在变色。 */
+.finding-expand td {
+  padding: 0; background: #010508;
+  border-top: 1px solid rgba(53,214,240,.16);
+  border-bottom: 1px solid #091420;
+  box-shadow: inset 0 14px 22px -20px #000;   /* 往里凹一点，视觉上「沉」下去 */
+}
+/* 顶上那道线用本条等级色：说明这块是上面那一条的延伸，不是新的一条 */
+.finding-expand.sev-expand-critical > td { border-top: 1px solid rgba(47,125,255,.62); }
+.finding-expand.sev-expand-high > td { border-top: 1px solid rgba(53,214,240,.44); }
+.finding-expand.sev-expand-medium > td { border-top: 1px solid rgba(90,160,220,.3); }
+.finding-expand.sev-expand-low > td { border-top: 1px solid rgba(53,80,106,.5); }
+.finding-expand.sev-expand-info > td { border-top: 1px solid #1a2833; }
+/* 详情卡片：从序号列右边起，比上面那行明显缩进一格，左边挂一条等级色引导线。
+   底色要比凹槽亮一档——它是「放在槽里的一张卡片」，不是槽的一部分。 */
+.finding-expand-body {
+  margin: 14px 16px 18px 54px;
+  padding: 2px 18px 18px 20px;
+  background: #08121c;
+  border: 1px solid #1b3143;
+  border-left: 3px solid rgba(53,214,240,.3);
+  box-shadow: 0 10px 24px -14px #000;
+}
+.finding-expand.sev-expand-critical .finding-expand-body { border-left-color: #2f7dff; }
+.finding-expand.sev-expand-high .finding-expand-body { border-left-color: rgba(53,214,240,.72); }
+.finding-expand.sev-expand-medium .finding-expand-body { border-left-color: rgba(90,160,220,.55); }
+.finding-expand.sev-expand-low .finding-expand-body { border-left-color: rgba(53,80,106,.75); }
+.finding-expand.sev-expand-info .finding-expand-body { border-left-color: rgba(34,52,68,.8); }
 .finding-expand-body .detail-section:first-child { margin-top: 14px; }
+/* 卡片里再沉一层：字段名带一个小方点，值域比卡片更黑——四层依次加深 */
+.finding-expand-body .detail-section label::before {
+  content: ""; display: inline-block; width: 4px; height: 4px; margin-right: 7px;
+  vertical-align: middle; background: currentColor; opacity: .55;
+}
+.finding-expand-body .detail-section pre,
+.finding-expand-body .detail-section p {
+  background: #040c14;
+  border-color: #16283a;
+  border-left: 2px solid rgba(53,214,240,.18);
+}
 
 /* ---------- toast ---------- */
 .toast {
@@ -1034,6 +1092,9 @@ body.chat-page .topbar { display: none; }
   .chat-outline, .chat-outline-panel { display: none; }
 }
 @media (max-width: 900px) {
+  /* 窄屏没有 78px 序号列了，详情卡片改成小缩进，别把正文挤成一条缝 */
+  .domain-body { margin: 0 6px 8px 12px; padding: 0 8px 8px 8px; }
+  .finding-expand-body { margin: 12px 8px 14px 18px; padding: 2px 12px 14px 14px; }
   .app { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; }
   .side-brand { border-bottom: 0; padding: 16px 20px; }

@@ -1212,7 +1212,7 @@ function sevKey(sev) {
 function findingRows(items) {
   return items.map((item, index) => `
         <tr class="clickable finding-row sev-row-${sevKey(item.severity)}" data-finding="${item.id}">
-          <td class="mono-cell">${String(index + 1).padStart(2, "0")}</td>
+          <td class="mono-cell row-idx"><span class="row-caret">›</span>${String(index + 1).padStart(2, "0")}</td>
           <td class="td-title"><strong>${esc(item.title)}</strong></td>
           <td class="mono-cell">${esc(fmtTime(item.created_at))}</td>
           <td>${sevBadge(item.severity)}</td>

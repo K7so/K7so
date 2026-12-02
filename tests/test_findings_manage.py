@@ -4,7 +4,9 @@
 1. 删除接口：单条删、重复删 404、批量删、空选与超限被拒、未登录被拒；
 2. 删除范围：只删这一条记录，所属扫描、资产、会话都不动；
 3. 深浅：前端按危害等级给行、徽标、站点头分层着色，且不只靠颜色（仍带文字等级）；
-4. 实时：这一页开着时会自己轮询刷新，没变化不动 DOM（不收回展开的那几条）。
+4. 实时：这一页开着时会自己轮询刷新，没变化不动 DOM（不收回展开的那几条）；
+5. 层级：域名（最亮、满宽）→ 漏洞行（缩进、带边框容器）→ 展开详情（再缩进、最暗、带引导线），
+   三级靠底色、缩进、字号同时递进，一眼看出父子关系。
 
 用法：
     python tests/test_findings_manage.py
@@ -128,6 +130,25 @@ def main() -> int:
         check("站点头按最严重的一条上色", "domain-head.top-" in css and "topSeverity" in js)
         check("颜色不是唯一线索（仍带文字等级）", "sevBadge(item.severity)" in js and "危害程度" in js)
         check("页面上写明颜色含义", "颜色越深危害越高" in html)
+
+        # ---------- 前端：展开/未展开的层级 ----------
+        check("行首有展开指示", 'class="row-caret"' in js and ".row-caret" in css)
+        check("展开后箭头转成朝下", ".finding-row.expanded .row-caret { transform: rotate(90deg)" in css)
+        # 三级层次：域名（最亮、满宽）→ 漏洞行（缩进 42px、带边框容器）→ 详情（再缩进 54px、最暗）
+        check("域名层是实底亮色（不是透明）", "background: #1b2d3c;" in css)
+        check("域名名称比行标题大且加粗", "font-size: 14px; font-weight: 600" in css)
+        check("域名左侧等级条加粗到 4px", "inset 4px 0 0 #2f7dff" in css)
+        check("二级容器整体缩进一格", "margin: 0 14px 12px 42px" in css)
+        check("二级容器有边框包住", "border: 1px solid #22374a;" in css)
+        check("详情比行更暗一层", ".finding-expand td {" in css and "background: #010508" in css)
+        check("详情卡片浮在凹槽上", ".finding-expand-body {" in css and "background: #08121c" in css)
+        check("详情在二级里再缩进 54px", "margin: 14px 16px 18px 54px" in css)
+        check("详情左侧有等级色引导线", "border-left: 3px solid rgba(53,214,240,.3)" in css)
+        check("引导线跟等级走", ".sev-expand-critical .finding-expand-body" in css)
+        check("顶部一条等级色线", ".finding-expand.sev-expand-high > td { border-top:" in css)
+        check("字段块再沉一层", ".finding-expand-body .detail-section pre" in css)
+        check("窄屏缩进收紧", ".finding-expand-body { margin: 12px 8px 14px 18px;" in css)
+        check("展开态别盖掉等级彩条", ".domain-head.open { border-bottom:" in css)
 
         # ---------- 前端：实时刷新 ----------
         check("有实时标", 'id="finding-live"' in html and ".live-tag" in css)
