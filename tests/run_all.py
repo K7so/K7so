@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CASES = [
     ("智能工作循环", "tests/test_agent_flow.py"),
+    ("读懂指令再动手", "tests/test_intent_routing.py"),
     ("设置项是否真的生效", "tests/test_settings_effect.py"),
     ("泄露门槛与提问导航", "tests/test_leak_and_outline.py"),
     ("工具层冒烟", "tests/test_tools_smoke.py"),

@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..db import audit, db, get_settings, now_iso, set_settings
-from ..engine import coverage, memory_spaces, pairs, shared
+from ..engine import coverage, intent as intent_engine, memory_spaces, pairs, shared
 from ..engine.agent import (
     BIG_RESULT_TOOLS,
     LARGE_RESULT_CHARS,
@@ -83,6 +83,9 @@ AUTO_IDLE_LIMIT_WITH_COVERAGE = 0
 # 单轮偶发失败（429 / 5xx / 读超时）先原地重试几次，别让整条链断在这里
 AUTO_RETRY_LIMIT = 1
 AUTO_RETRY_DELAY = 3
+# 定向任务（用户点名要某一件东西）自动继续最多跑这么多轮：
+# 一件事该做完就做完，跑不完说明卡住了，接着跑只会把同一句话重复一遍。
+FOCUS_MAX_ROUNDS = 6
 # 页面断开超过这么久（没有任何订阅者）就不再往下接龙：人已经走了，接着跑纯烧额度。
 # 阈值给得宽：正常重连是秒级，只有休眠 / 关页面才会空这么久。
 AUTO_OFFLINE_PAUSE = 120
@@ -829,7 +832,14 @@ async def _auto_loop(session_id: int, username: str, provider: str, max_rounds: 
         query_only = bool(used) and used.issubset(QUERY_ONLY_TOOLS)
         moved = landed or (calls > 0 and not query_only)
         summary_now = coverage.summary(session_id)
-        ledger_open = bool(summary_now["selected"]) and summary_now["pending"] > 0
+        # 这一栏被交办的到底是「整体测一遍」还是「只要某一件东西」：
+        # 定向任务不拿台账当收手/接龙的条件，否则用户点名要一个接口的漏洞链，
+        # 平台也会一轮轮按清单往下推——就是他抱怨的「不听话，跑死流程」
+        task_plan = intent_engine.classify(intent_engine.session_task_text(session_id))
+        focused = task_plan["kind"] == "focus"
+        ledger_open = (
+            bool(summary_now["selected"]) and summary_now["pending"] > 0 and not focused
+        )
         cap = _idle_cap(ledger_open)
         idle = 0 if moved else idle + 1
         if cap and idle >= cap:
@@ -845,6 +855,15 @@ async def _auto_loop(session_id: int, username: str, provider: str, max_rounds: 
             yield _auto_end(
                 session_id,
                 "同伴的消息已经处理完，这一轮不自动接龙；要接着做就自己下发一句话",
+                round_index,
+            )
+            return
+
+        if focused and round_index >= FOCUS_MAX_ROUNDS:
+            yield _auto_end(
+                session_id,
+                f"这件定向任务已经跑了 {round_index} 轮，先停在这里；"
+                "还要往下挖就再说一句，我接着沿着这条链做",
                 round_index,
             )
             return
@@ -867,14 +886,25 @@ async def _auto_loop(session_id: int, username: str, provider: str, max_rounds: 
         }
         # 下一轮的「继续」不只是两个字：把台账里剩的那几项点名交下去；
         # 上一轮要是没动手，就把「这一轮直接开打」顶到它面前，别让它接着写分析
-        note = coverage.next_batch_prompt(session_id)
-        # 自动继续开着的时候，别再拿选择题来「请示方向」——那会让整条链条停在这里等用户点，
-        # 表现出来就是「跑两轮就停了」。方向按能力权重自己定，只有破坏性操作才停。
-        steer = (
-            "【自动继续进行中】不要再抛选择题（ask_choice）问「接下来测哪个 / 要不要继续」，"
-            "也不要只写一段总结就结束：按能力权重自己决定下一项，直接动手。"
-            "只有遇到必须用户拍板的破坏性操作时才停下来问。"
+        note = (
+            intent_engine.focus_continue(task_plan)
+            if focused
+            else coverage.next_batch_prompt(session_id)
         )
+        # 自动继续开着的时候，别再拿选择题来「请示方向」——那会让整条链条停在这里等用户点，
+        # 表现出来就是「跑两轮就停了」。方向自己定，只有破坏性操作才停。
+        if focused:
+            steer = (
+                "【自动继续进行中 · 定向任务】这一轮还是围着用户点名的那一件东西，"
+                "缺哪一步补哪一步；不要转去测能力清单里的其它项，也不要问「要不要继续」。"
+                "只有遇到必须用户拍板的破坏性操作时才停下来问。"
+            )
+        else:
+            steer = (
+                "【自动继续进行中】不要再抛选择题（ask_choice）问「接下来测哪个 / 要不要继续」，"
+                "也不要只写一段总结就结束：按能力权重自己决定下一项，直接动手。"
+                "只有遇到必须用户拍板的破坏性操作时才停下来问。"
+            )
         note = f"{steer}\n\n{note}" if note else steer
         if idle > 0:
             nudge = (

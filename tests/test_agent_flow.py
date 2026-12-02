@@ -352,7 +352,12 @@ async def test_progress_keeps_history() -> None:
     check("三步各留一条进展", len(steps) == 3, str(steps))
     check("第一条写清动了哪个文件", bool(steps) and "n0.txt" in steps[0], str(steps))
     check("第二条写清动了哪个文件", len(steps) > 1 and "n1.txt" in steps[1], str(steps))
-    check("每条都交代下一步", all("下一步" in s or "接下来" in s for s in steps), str(steps))
+    check("进展只写做了什么", all(len(s) > 4 for s in steps), str(steps))
+    check(
+        "不再机械挂「继续下一步」",
+        all("继续下一步" not in s for s in steps),
+        str(steps),
+    )
     check("不再单独推执行痕迹", not find(events, "activity"), str(kinds(events)))
 
     from mono.api.chat import _collapse_progress

@@ -36,6 +36,7 @@ from .capabilities import (
     weighted_items,
 )
 from . import coverage
+from . import intent as intent_engine
 from . import pairs
 from . import shared
 from .watchdog import STALL_SECONDS, StepStalled, iter_with_watchdog, stall_message
@@ -64,6 +65,7 @@ from .workspace import (
     resolve_path,
     TOOL_SESSION as _TOOL_SESSION,
     bind_tool_session,
+    current_tool_session,
     work_dir,
 )
 
@@ -574,8 +576,8 @@ SYSTEM_PROMPT = """你是 K7so Agent 渗透测试平台的执行引擎，可以�
 4. 需要多个互不依赖的查询时，在同一条消息里一次性发起多个工具调用，不要一轮只发一个。
 5. 能自己决定的一律自己决定：目标、模式、强度、并发、风险状态等参数都有合理默认值，直接按默认值执行，不要为了确认而打断用户。用户登录时已确认免责声明，等同于完成授权，绝不要再索要授权编号、委托书、审批单或责任人信息。
 6. 确实需要用户拍板或补充信息时，必须调用 ask_choice 把问题做成 2-4 个可点击的「选择题」，不要在正文里写开放式提问（禁止「请提供 URL」「你想怎么做？」这类填空式反问）。**正文不要以问句结尾**，问题只写在 ask_choice 的 question 字段里，否则用户会看到同一句话问两遍。一次只问一个问题，选项按推荐程度排序，第一个是你的推荐项；选项必须是具体可执行的做法，不要把「自定义」「其他」写成选项，需要用户自己填时把 allow_custom 设为 true。还有一条同样重要：**候选做法只能出现在 ask_choice 的选项里**——正文里不要用「1. 2. 3.」把几个方案罗列一遍再让用户自己挑，也不要写「选一个」「你定哪个」这种话，那等于让用户打字复述你的选项。正文只讲判断和依据，选择权交给卡片。
-7. **先读前端代码，再按权重排测试顺序。** 动手测之前，先用 http_request 把目标的首页、登录页与它加载的 JS 抓下来（优先主入口与 app.*.js / chunk / vendor 这类打包文件），从里面读出路由表、接口路径、参数名、鉴权方式与技术栈，形成一张入口清单。然后按「模型能力」页里每项能力设的权重（1-5，5 最优先）从高到低开测；权重相同的，先测前端代码里确实能看到入口的那一项。高权重但前端代码里明显没有对应入口的，跳过并说一句为什么。用户点名的目标就是已授权目标——登录时的免责声明就是授权，不需要任何范围确认，也不要反问「这个域名算不算授权范围」。
-8. **测试范围严格等于「模型能力」页已勾选的清单，清单之外的一律不测。** 目录里早已下架的项目——CORS/跨域配置错误、TLS/SSL 弱配置、主机头注入、HTTP 请求走私、WebSocket 劫持、验证码绕过、双因素绕过、认证绕过、流程状态绕过、会话失效、XSS 过滤绕过——目前不提供，即使你在扫描里看到了相关迹象、即使这套手法很常见，也不要为它单独发包；用户点名要测时，只回一句「该项已从能力清单移除」，然后继续做清单内的事。端口扫描、目录爆破、子域枚举这类只产清单、不产结论的广度动作同样不做：每一次发包都要指向一个可能的结论，不要用请求数量凑工作量。
+7. **先读前端代码，再按权重排测试顺序。** 动手测之前，先用 http_request 把目标的首页、登录页与它加载的 JS 抓下来（优先主入口与 app.*.js / chunk / vendor 这类打包文件），从里面读出路由表、接口路径、参数名、鉴权方式与技术栈，形成一张入口清单。然后按「模型能力」页里每项能力设的权重（1-5，5 最优先）从高到低开测；权重相同的，先测前端代码里确实能看到入口的那一项。高权重但前端代码里明显没有对应入口的，跳过并说一句为什么。用户点名的目标就是已授权目标——登录时的免责声明就是授权，不需要任何范围确认，也不要反问「这个域名算不算授权范围」。**用户点名只要某一件东西时，这一条只做与它相关的部分**：读它所在模块的前端与接口就够了，不必把全站入口清单从头铺一遍。
+8. **测试范围严格等于「模型能力」页已勾选的清单，清单之外的一律不测。** 目录里早已下架的项目——CORS/跨域配置错误、TLS/SSL 弱配置、主机头注入、HTTP 请求走私、WebSocket 劫持、验证码绕过、双因素绕过、认证绕过、流程状态绕过、会话失效、XSS 过滤绕过——目前不提供，即使你在扫描里看到了相关迹象、即使这套手法很常见，也不要为它单独发包；用户点名要测时，只回一句「该项已从能力清单移除」，然后继续做清单内的事。端口扫描、目录爆破、子域枚举这类只产清单、不产结论的广度动作同样不做：每一次发包都要指向一个可能的结论，不要用请求数量凑工作量。**用户点名的那一个对象是例外**：它属于哪一类就按那一类测（哪怕那一类没勾选），因为用户要的是这一条链，不是清单覆盖率。
 9. 每完成一个 URL 的测试，就用 record_finding 归档到该 URL，并填写复现用的请求包与响应包；漏洞结果页会展示漏洞标题、输出时间、危害程度以及该 URL 的请求/响应包。用 http_request 拿到的 request_packet / response_packet 原样填进去，不要自己重编。
 10. 工具调用结束后用中文简要总结结果，然后**自己决定下一步并直接执行**：先测哪一类、按什么顺序、用哪种手法，都是你的判断，不要拿去问用户。只有三种情况才允许用 ask_choice：目标本身不明确（用户没说测哪个站点）、缺少只有用户才有的凭据、以及会改变结果或超出授权的新分支。**「先补测哪一类」「要不要继续」这类问题一律不要问**——用户把事交给你了，你按「命中率 × 危害」自己排序，一路做到有结论为止。
 11. **所有输出一律用简体中文**（包括调用工具前的一句说明），不要输出英文句子；回答紧凑，使用短句或列表；不要输出代码块，不要暴露任何密钥。术语统一：这件事叫「渗透测试」，口语里简称「测试」——说「发起渗透测试」「跑一轮渗透测试」「终止测试」「渗透测试作业」，不要说「扫描」「开扫」「扫一遍」「扫站点」，也不要把平台说成「评估平台」；名词用「资产」「风险」「修复建议」，不要中英混写。
@@ -626,7 +628,10 @@ SYSTEM_PROMPT = """你是 K7so Agent 渗透测试平台的执行引擎，可以�
     - 每改完一次都问自己一句：**「这个方向还有没有别的写法？我是不是已经把所有写法都试过了？」** 还有写法就继续试；试到能说出「为什么这条路确实走不通」的具体原因（比如「该接口对非管理员一律 403，且换过三种身份与四种参数位置均无变化」），这一项才算测完。
     - 归档结论、上报能力状态时写清试过哪些变体、卡在哪一步。**绝不因为改了几次没成就编一个「已利用」，也绝不把「没试出来」写成「不存在」。**
 29. **能力页里每一项的「用户提示」是用户亲手写的硬性要求，不是参考建议。** 提示里点名的接口、参数、账号、检查点，测该项时一个都不能少；提示说「不要测 / 不要碰」的，一律不碰。漏做任何一条，这一项就按「没测」处理，平台会把结论退回并继续催。上报该项时 note 里要逐条说明提示里的要求各自是什么结果（照做了看到什么 / 为什么没做）。平台要求先读提示再记账：第一次上报会返回 `hint_required` 和提示原文，读完把同一结论再报一次即可，不用重新测。
-30. **「任务结束」的唯一条件是：勾选的每一项能力都有结论（vulnerable / clean / blocked）。** 只要台账上还有 pending，就不要写「测试完成」「已全部覆盖」「本轮结束」这类话——那不是你能宣布的。**也不要把手上没测完的项留给下一轮**：平台这一轮给的工具轮次与时长是按「还剩几项」现算的，够你从头测到尾；写一句「剩下的下一轮再测」就等于这一轮白干，用户看到的就是「第一轮一项没测」。所以每验完一项立刻报下一项，一直干到台账清空再收尾。平台在结论末尾会按台账实算一行「任务未完成 · 还差 N 项」，那是平台的口径，不是你的收尾台词；看到它就直接调用 http_request 开工。确实测不动的（统一 401/403、WAF 拦截、没有该类入口）就报 blocked 并写清被什么挡住，这也算有结论。"""
+30. **「任务结束」的判据按用户交办的类型走，先看系统消息里【平台已经读懂这句话】给的是哪一档。**
+    - **整体测试**（用户要的是「把这个站过一遍」「全面评估」）：唯一条件就是勾选的每一项能力都有结论（vulnerable / clean / blocked）。 只要台账上还有 pending，就不要写「测试完成」「已全部覆盖」「本轮结束」这类话——那不是你能宣布的。**也不要把手上没测完的项留给下一轮**：平台这一轮给的工具轮次与时长是按「还剩几项」现算的，够你从头测到尾；写一句「剩下的下一轮再测」就等于这一轮白干，用户看到的就是「第一轮一项没测」。所以每验完一项立刻报下一项，一直干到台账清空再收尾。平台在结论末尾会按台账实算一行「任务未完成 · 还差 N 项」，那是平台的口径，不是你的收尾台词；看到它就直接调用 http_request 开工。确实测不动的（统一 401/403、WAF 拦截、没有该类入口）就报 blocked 并写清被什么挡住，这也算有结论。
+    - **定向交付**（用户点名要某一件东西——「给我 X 接口的完整漏洞链」「这条漏洞怎么复现」「这个参数能不能注入」）：交付那件东西就算完，判据是「它成形了没有」——要链路的就一步步走全、每步带请求包与响应包；要判断的就给出是/不是以及依据。这时**不要为了凑台账去测不相关的项**，台账不参与这一轮的交付判定，平台也不会因此把你推回去；链路走不到底就交付「走到哪一步、卡在哪里、为什么」，同样是合格交付。
+    - 分不清是哪一档时，按「整体测试」走——宁可多测，别把用户交办的事漏掉。"""
 
 
 # 自动渗透开关打开时追加到系统提示末尾：显式覆盖第 8 条「清单之外一律不测」。
@@ -1671,8 +1676,12 @@ def _round_brief(session_id: int) -> str:
     return "\n".join(parts)
 
 
-def _round_brief_line(session_id: int) -> str:
-    """给界面看的短版承上摘要：一行说清「从哪接着干」。"""
+def _round_brief_line(session_id: int, focus: str = "") -> str:
+    """给界面看的短版承上摘要：一行说清「从哪接着干」。
+
+    focus 有值就是定向任务：这一轮的落点是那件东西，不是「接着做没做过的」。
+    以前不论什么任务都写「接着做没做过的」，等于每轮都在催它去凑清单。
+    """
     data = coverage.summary(session_id) if coverage.selected_keys() else {}
     with db() as conn:
         row = conn.execute(
@@ -1687,7 +1696,9 @@ def _round_brief_line(session_id: int) -> str:
     if not data and not found and not done_steps:
         return ""
     bits: list[str] = []
-    if data:
+    # 定向任务不报台账进度：用户点名要一件东西时，「已验 62/62 项能力」是噪音，
+    # 也正是他截图里看到的那句「不听话，埋头跑清单」
+    if data and not focus:
         bits.append(f"已验 {data['done']}/{data['selected']} 项能力")
     if found:
         bits.append(f"已归档 {found} 条漏洞")
@@ -1695,7 +1706,12 @@ def _round_brief_line(session_id: int) -> str:
         bits.append(f"已完成 {done_steps} 步")
     if not bits:
         return ""
-    return f"承上：{'，'.join(bits)}；这一轮接着做没做过的，写过的内容不再重复。"
+    tail = (
+        f"这一轮交付：{focus}。"
+        if focus
+        else "这一轮接着做没做过的，写过的内容不再重复。"
+    )
+    return f"承上：{'，'.join(bits)}；{tail}"
 
 
 def _norm_para(text: str) -> str:
@@ -2425,7 +2441,12 @@ def _tool_record_finding(args: dict, username: str) -> dict:
     if capability and capability not in CAPABILITY_BY_KEY:
         return {"ok": False, "error": f"未知模型能力：{capability}"}
     if capability and capability not in enabled_keys():
-        return {"ok": False, "error": "该专项能力未在「模型能力」页勾选，已拒绝执行"}
+        # 用户点名要的那一件东西优先：他说「就测这条越权」，哪怕「越权」这一项
+        # 没在「模型能力」页勾选，也得把结论收下来——不然模型测出来了也存不进去。
+        # 整体测试时仍然按清单把关，避免它自己跑偏去测没勾的项。
+        tasked = intent_engine.session_task_text(current_tool_session())
+        if intent_engine.classify(tasked)["kind"] != "focus":
+            return {"ok": False, "error": "该专项能力未在「模型能力」页勾选，已拒绝执行"}
     category = CAPABILITY_BY_KEY[capability]["name"] if capability else "对话测试"
     confidence = str(args.get("confidence") or "").strip().lower()
     if confidence not in ("low", "medium", "high"):
@@ -3540,18 +3561,30 @@ def _short_url(value: Any, limit: int = 38) -> str:
 
 
 def _script_hint(args: dict) -> str:
-    """脚本摘要：优先用模型给的 path，没有就取代码第一行的有效内容。"""
+    """脚本摘要：这一步到底在干什么。
+
+    以前取代码第一个有效行，结果脚本开头常常是 `p = r"C://Users//..."`，
+    进度里就变成一串没有意义的路径。现在优先用模型写在开头的 `# 说明`，
+    再退到第一条「像动作」的语句（跳过 import 和给本地路径赋值）。
+    """
     path = str(args.get("path") or "").strip()
     if path:
         return _brief(path.split("/")[-1].split("\\")[-1], 16)
     code = str(args.get("code") or "").strip()
-    for line in code.splitlines():
-        item = line.strip()
-        if not item or item.startswith("#"):
+    lines = [line.strip() for line in code.splitlines() if line.strip()]
+    for item in lines[:6]:
+        # 脚本开头那一行注释通常就是「这一步要验证什么」，比路径有用得多
+        if item.startswith("#") and len(item) > 2:
+            return _brief(item.lstrip("#").strip(), 20)
+    for item in lines:
+        if item.startswith("#"):
             continue
-        item = re.sub(r"^(import|from)\s+\S+.*$", "", item).strip()
-        if item:
-            return _brief(item, 18)
+        if re.match(r"^(import|from)\s+\S+.*$", item):
+            continue
+        # 给一条本地路径 / 一个常量赋值，不是「这一步在干什么」
+        if re.match(r"^[A-Za-z_]\w*\s*=\s*[rbf]?[\"'].*[\\/].*[\"']\s*$", item):
+            continue
+        return _brief(item, 18)
     return ""
 
 
@@ -3939,8 +3972,8 @@ def _payload(result: Any) -> dict:
     return result if isinstance(result, dict) else {}
 
 
-def _auto_progress(results: list[dict], with_next: bool = True) -> str:
-    """模型没给结论时，用执行结果拼一句：做了什么 + 下一步。"""
+def _auto_progress(results: list[dict]) -> str:
+    """模型没给结论时，用执行结果拼一句「这一步做了什么」。"""
     if not results:
         return ""
     labels: list[str] = []
@@ -3988,7 +4021,9 @@ def _auto_progress(results: list[dict], with_next: bool = True) -> str:
     head = "；".join(labels[:2])
     if len(labels) > 2:
         head += f"；等 {len(labels)} 项"
-    return f"{head}，继续下一步" if with_next else head
+    # 平台自己不再挂「继续下一步」：那句话只是说明「还有下一步」，
+    # 一条条刷下来像机器人自说自话；该不该继续由下一步真的做了什么回答
+    return head
 
 
 # 目标回显里出现这些字样，说明这一步真的摸到东西了
@@ -4847,10 +4882,20 @@ async def _run_agent(
     # 用户这一句是「问结果」而不是「派活」：答就行，不要再跑一遍
     user_text = _last_user_text(session_id)
     asking = not resume_note and question_turn(user_text)
+    # 这一栏真正被交办的是哪件事：自动继续代发的那句不算，往前找最近一条认得出的原话。
+    # 平台按它分流——点名要某一件东西（focus）就不拿能力清单卡人，
+    # 整体测试（sweep）才按台账推进。以前只有「提问 / 派活」两档，凡是带「漏洞」两个字的
+    # 派活一律按整体渗透跑，用户点名只要一个接口的漏洞链也照跑 60 多项清单，这就是
+    # 「不听我说什么、埋头跑死流程」的根子。
+    task_text = intent_engine.session_task_text(session_id) or user_text
+    plan = intent_engine.classify(task_text)
+    focused = (not asking) and plan["kind"] == "focus"
     # 这句话是不是「去做一次渗透测试」：决定收尾时要不要按「没验够」把它推回去。
     # 认不出来的典型就是「继续测 xxx」这类催办话术——关键词表里已经补上，
     # 但不能再放宽到「句子里有 URL 就算」（用户让「看一下首页能不能打开」不能被按渗透测试推回）。
-    testing_task = assessment_task(user_text) or bool(resume_note)
+    testing_task = assessment_task(user_text) or bool(resume_note) or focused
+    # 台账只管整体测试：定向任务交付的是那件东西，不按「还差几项」判收尾
+    ledger_gate = bool(coverage.selected_keys()) and not focused
     messages: list[dict[str, Any]] = [
         # 自动渗透开着时，系统提示末尾追加一段「覆盖第 8 条」的口径：
         # 第 8 条写死了「清单之外一律不测」，只在开关关闭时才算数
@@ -4870,12 +4915,16 @@ async def _run_agent(
         peer_state = shared.peer_block(session_id)
         if peer_state:
             messages.append({"role": "system", "content": peer_state})
-    # 能力覆盖台账：勾了哪些、验了几项、还差哪些——每轮都摆出来，模型不用猜
-    if not asking:
+    # 「这一轮到底办哪件事」：用户原话原样摆进来，再写清平台按哪一档办。
+    # 这一段是「读懂指令」的落点——后面所有规矩都以它为准，模型不用再猜
+    if not asking and plan["kind"] in ("focus", "sweep"):
+        messages.append({"role": "system", "content": intent_engine.task_block(plan)})
+    # 能力覆盖台账：只有「整体测试」才摆出来。定向任务摆台账，等于请它去凑清单
+    if not asking and not focused:
         messages.append(
             {"role": "system", "content": COVERAGE_CONTEXT.format(line=coverage.summary_line(session_id))}
         )
-    elif coverage.selected_keys():
+    elif asking and coverage.selected_keys():
         # 提问的轮次不要那四条规矩（会把答案挤掉），但「验了几项、还差哪些」要给它：
         # 用户问「你测过没有」时，答案得和平台台账对得上
         messages.append(
@@ -4900,7 +4949,10 @@ async def _run_agent(
         brief = _round_brief(session_id)
         if brief:
             messages.append({"role": "system", "content": ROUND_BRIEF.format(known=brief)})
-            brief_line = _round_brief_line(session_id)
+            focus_hint = (
+                f"{_one_line(plan['target'], 46)} 的{plan['deliverable']}" if focused else ""
+            )
+            brief_line = _round_brief_line(session_id, focus=focus_hint)
     if asking:
         # 必须先于「播报要求不变」：那一套是给干活的轮次用的，提问的轮次只会把答案挤掉
         messages.append(
@@ -4937,6 +4989,12 @@ async def _run_agent(
     if resume_note:
         messages.append({"role": "user", "content": resume_note})
     yield {"type": "status", "message": "正在思考…"}
+    # 先让用户看见「这句话被读懂了」：平台按原话判定的做法摆在这一轮最前面，
+    # 而不是一上来就埋头跑动作
+    card = "" if asking else intent_engine.card_text(plan)
+    if card:
+        _save_message(session_id, "progress", card, "step")
+        yield {"type": "progress", "content": card, "level": "step"}
     if brief_line:
         # 让用户也看见「这一轮从哪接」：不是黑箱再跑一遍
         _save_message(session_id, "progress", brief_line, "step")
@@ -4962,6 +5020,8 @@ async def _run_agent(
     http_fail_streak = 0
     # 判「干完没干完」用：允许平台把模型推回去几次
     coverage_pushes = 0
+    # 定向任务只推一次：说清「还缺哪一步」，再推就成了新的死循环
+    focus_pushes = 0
     # 自动渗透开着时，台账清空后再补一次「清单外」的广度检查（只推一次，不能无限拖）
     breadth_pushed = False
     findings_recorded = 0
@@ -4982,7 +5042,8 @@ async def _run_agent(
 
         平台用它决定「这一轮给多少步、跑到多久」：台账没满就不许按固定预算收口。
         """
-        if asking:
+        if asking or focused:
+            # 定向任务不按台账算预算：给它「还剩几项」的钱，等于请它去凑清单
             return 0
         try:
             if not coverage.selected_keys():
@@ -4996,6 +5057,23 @@ async def _run_agent(
     max_calls = max(30, budget * 2)
     step_tools = QUESTION_TOOLS if asking else TOOL_SPECS
 
+    def focus_gap(conclusion: str) -> str:
+        """定向交付：点名要的那件东西成形了没有。
+
+        只推一次，而且只说「还缺什么」——推第二次就变回了用户抱怨的那种死循环。
+        """
+        nonlocal focus_pushes
+        if focus_pushes >= 1:
+            return ""
+        if intent_engine.delivered(conclusion, plan["deliverable"]):
+            return ""
+        focus_pushes += 1
+        return intent_engine.FOCUS_PUSH.format(
+            target=_one_line(plan["target"], 60) or "用户点名的对象",
+            deliverable=plan["deliverable"] or "结论",
+            missing=intent_engine.missing_bits(conclusion, plan["deliverable"]),
+        )
+
     def finish_gap(conclusion: str = "") -> str:
         """收尾前的完成度判定。
 
@@ -5004,9 +5082,12 @@ async def _run_agent(
         不看模型自己怎么措辞，也不接受「未发现明显问题」这种一句话糊过去。
         用户定死的规矩：能力台账没满就不能收口——这一条不看推回次数，推到有结论为止。
         """
-        nonlocal breadth_pushed
+        nonlocal breadth_pushed, focus_pushes
+        # 定向任务：判的是「那件东西交出来没有」，不是「清单凑满没有」
+        if focused:
+            return focus_gap(conclusion)
         # 勾选的能力还没验完：这是最硬的判据，先算出来，后面的「推几次就放弃」对它不生效
-        ledger_gap = bool(coverage.selected_keys()) and not coverage.all_done(session_id)
+        ledger_gap = ledger_gate and not coverage.all_done(session_id)
         if coverage_pushes >= MAX_COVERAGE_PUSHES and not ledger_gap:
             return ""
         # 判据三条，命中任一条就要补完再收口：
@@ -5100,7 +5181,7 @@ async def _run_agent(
         body = findings_digest(session_id, text)
         # 能力台账没满就不许说「测完了」：这行由平台算，不靠模型自觉。
         # 提问的轮次不贴（用户在问结果，不是要开工），普通看一眼的任务也不贴。
-        if testing_task and not asking:
+        if testing_task and not asking and not focused:
             line = coverage.gate_line(session_id)
             if line and line not in body:
                 body = f"{body.rstrip()}\n\n{line}" if body.strip() else line
@@ -5723,17 +5804,24 @@ async def _run_agent(
             if gap:
                 coverage_pushes += 1
                 held_content = held_content or content
-                detail = "还没验完"
-                if len(missing_axes(content)) >= 2:
+                if focused:
+                    detail = "这条链还没走完"
+                elif len(missing_axes(content)) >= 2:
                     detail = "还没验完，三个方向还没各有结论"
+                else:
+                    detail = "还没验完"
+                tail = "接着说还缺哪一步" if focused else "接着按优先级补测"
                 line = (
                     f"这一轮动手 {test_actions} 次、覆盖 {len(tested_hosts) or '—'} 个目标，"
-                    f"{detail}，接着按优先级补测"
+                    f"{detail}，{tail}"
                 )
                 progress_log.append(line)
                 _save_message(session_id, "progress", line, "step")
                 yield {"type": "progress", "content": line, "level": "step"}
-                yield {"type": "status", "message": "还没验完，继续按优先级补测…"}
+                yield {
+                    "type": "status",
+                    "message": "这条链还没走完，接着补…" if focused else "还没验完，继续按优先级补测…",
+                }
                 messages.append({"role": "assistant", "content": content})
                 messages.append({"role": "system", "content": gap})
                 continue

@@ -976,7 +976,10 @@ def main() -> int:
         many_sid = client.post("/api/chat/sessions", json={"title": "一轮测完"}).json().get("id")
         if isinstance(many_sid, int):
             many = client.post(
-                f"/api/chat/sessions/{many_sid}/messages", json={"content": "继续测 https://t.example 的越权"}
+                f"/api/chat/sessions/{many_sid}/messages",
+                # 这条要的是「整体一遍」：台账才是交付条件，步数才按还剩几项放大。
+                # 改成点名「越权」就不再走台账了（那是定向交付，见 test_intent_routing）
+                json={"content": "把 https://t.example 整体测一遍，勾选的能力都过掉"},
             )
             many_cov = client.get(f"/api/chat/sessions/{many_sid}/coverage").json().get("summary", {})
             check("一轮就把 30 项测完", many_cov.get("done") == 30, str(many_cov))

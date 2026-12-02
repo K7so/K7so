@@ -2418,6 +2418,9 @@ function chatProgress(message) {
 // 普通步骤也给它一个说得清自己在干什么的徽标，而不是一串光秃秃的「✓」
 function progressKind(text) {
   const value = String(text || "");
+  // 平台开工前那句「按你说的做：…」是它读懂指令的凭证，单独给个徽标，
+  // 别混在一堆「进展」里看不出来
+  if (/^按你说的做/.test(value)) return "按你说的";
   if (/^(已读|读到|正在读|看了)/.test(value)) return "读取";
   if (/^(已列|列了|列目录)/.test(value)) return "盘点";
   if (/^(已执行|已跑|跑完|已请求|已调用)/.test(value)) return "执行";
