@@ -1662,6 +1662,12 @@ td.mono-cell, td .mono { font-size: 14px; }
 }
 .duo-note-st.read { color: #67d99b; border-color: rgba(103,217,155,.35); }
 .duo-note-st.delivered { color: var(--accent); border-color: var(--accent-line); }
+/* 情报：能直接拿去用的东西（token / key / 账号 / id），和普通进展分开看 */
+.duo-note.intel { border-left-color: #e0b341; background: rgba(38,31,16,.55); }
+.duo-note-intel {
+  font-size: 9.5px; letter-spacing: .05em; padding: 1px 5px;
+  border: 1px solid rgba(224,179,65,.45); color: #e0b341;
+}
 .duo-note-body { font-size: 12px; line-height: 1.58; color: var(--text); word-break: break-word; }
 .duo-note-time { margin-top: 5px; font-family: var(--mono); font-size: 9.5px; color: var(--dim); }
 .duo-peer-composer { border-top: 1px solid var(--line); padding: 8px 10px 9px; display: grid; gap: 7px; }

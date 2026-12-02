@@ -922,14 +922,17 @@ function duoRenderNotes() {  const list = document.getElementById("duo-peer-list
     return;
   }
   list.innerHTML = items.map((note) => {
-    const from = note.from_lane === "a" ? (DUO.names.a || "左栏") : (DUO.names.b || "右栏");
-    const to = note.to_lane === "a" ? (DUO.names.a || "左栏") : (DUO.names.b || "右栏");
+    const from = note.from_lane === "a" ? (DUO.names.a || "测试者A") : (DUO.names.b || "测试者B");
+    const to = note.to_lane === "a" ? (DUO.names.a || "测试者A") : (DUO.names.b || "测试者B");
     const status = note.status === "read" ? "已读" : note.status === "delivered" ? "已送达" : "待接收";
-    return `<div class="duo-note from-${esc(note.from_lane || "a")}">
+    // 情报单独标一下：协同记录里一眼能看出「这条是能直接拿去用的东西」，不是普通进展
+    const intel = String(note.content || "").startsWith("[情报]");
+    return `<div class="duo-note from-${esc(note.from_lane || "a")}${intel ? " intel" : ""}">
       <div class="duo-note-head">
         <span class="duo-note-from">${esc(from)}</span>
         <span class="duo-note-arrow">→</span>
         <span class="duo-note-to">${esc(to)}</span>
+        ${intel ? '<span class="duo-note-intel">情报</span>' : ""}
         <span class="duo-note-st ${esc(note.status || "")}">${status}</span>
       </div>
       <div class="duo-note-body">${esc(note.content || "")}</div>

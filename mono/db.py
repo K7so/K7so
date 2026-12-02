@@ -304,6 +304,20 @@ CREATE TABLE IF NOT EXISTS chat_peer_notes (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_peer_notes_pair ON chat_peer_notes(pair_id, id);
 
+-- 两个模型之间转交的「情报」指纹：同一条 token / key / 账号只转交一次。
+-- 值本身存在 chat_peer_notes 里（对方要能原样使用），这里只留指纹用来去重。
+CREATE TABLE IF NOT EXISTS chat_intel (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pair_id INTEGER NOT NULL,
+    from_lane TEXT NOT NULL DEFAULT 'a',
+    digest TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    value TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_intel_once ON chat_intel(pair_id, from_lane, digest);
+
 -- 模型记忆空间：一个模型一份长期记忆（就是一个目录），互不串味。
 -- 两个模型各自测试时读自己的记忆，同一个平台可以并存多份。
 CREATE TABLE IF NOT EXISTS memory_spaces (
