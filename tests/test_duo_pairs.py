@@ -75,7 +75,8 @@ check("能单独换右侧模型", swapped["model_b"] == "openai" and swapped["mo
 check("换模型不动会话", int(pairs.get_pair(int(same["id"]))["session_b"]) == int(same["session_b"]))
 with db() as conn:
     lane_title = conn.execute("SELECT title FROM chat_sessions WHERE id=?", (int(same["session_b"]),)).fetchone()["title"]
-check("会话标题跟着换模型", "openai" in str(lane_title))
+# 标题跟的是「栏名」而不是模型名：用户把这一栏改名后，列表里应显示他改的名字
+check("会话标题跟着栏名走", "模型B" in str(lane_title))
 
 # 单栏开关：关掉一栏就只剩另一边干活，重新打开还能接上
 check("配对默认两栏都开着", pairs.lane_active(same, "a") and pairs.lane_active(same, "b"))
@@ -125,7 +126,7 @@ check("同伴消息进得了上下文", "同伴同步给你的进展" in block a
 check("同伴消息被标成进展而非指令", "不是给你的指令" in block and "按上面的请求去做" not in block)
 check("提示词禁止给对方下指令", "不能给对方下指令" in pairs.prompt_block(int(pair["session_a"])))
 check("提示词要求自己判断用不用", "用不上就忽略" in pairs.prompt_block(int(pair["session_a"])))
-check("上下文里带车道名", "左栏" in block)
+check("上下文里用栏名区分是谁说的", "模型A" in block)
 
 pairs.reset_budget(int(pair["id"]), 2)
 check("预算能领", pairs.take_budget(int(pair["id"])) is True)
@@ -134,7 +135,7 @@ check("领完就不叫醒对方了", pairs.take_budget(int(pair["id"])) is False
 pairs.reset_budget(int(pair["id"]), pairs.DEFAULT_PEER_BUDGET)
 
 prompt = pairs.prompt_block(int(pair["session_a"]))
-check("提示里说清自己是哪一栏", "左栏" in prompt and "右栏" in prompt)
+check("提示里说清自己在哪个组、哪一栏", "P 组" in prompt and "模型A" in prompt and "模型B" in prompt)
 check("提示里带共享目录", str(WS.resolve()) in prompt)
 check("提示里说明进度会自动落盘", "协同进度" in prompt)
 check("提示里禁止客套式对齐", "致谢" in prompt)
@@ -203,11 +204,11 @@ check("有清空单栏对话的接口", "/api/chat/sessions/{session_id}/message
 check("有清空协同记录的接口", "/api/chat/pairs/{pair_id}/notes" in routes)
 chat_src = (ROOT / "mono/api/chat.py").read_text(encoding="utf-8")
 check("下发时跳过关掉的栏", "pairs.active_lanes(pair)" in chat_src)
-check("单栏关闭时拒收任务", "栏已关闭，打开后才能下发" in chat_src)
+check("单栏关闭时拒收任务", "已关闭，打开后才能下发" in chat_src)
 check("停止接口支持只停一栏", 'lane: str = ""' in chat_src and "if wanted and item != wanted" in chat_src)
 check("被关掉的栏不会被同伴叫醒", "lane_active(pairs.pair_for_session" in chat_src)
 agent_src = (ROOT / "mono/engine/agent.py").read_text(encoding="utf-8")
-check("同伴关栏时只记账不唤醒", "栏已关闭，只记账" in agent_src)
+check("同伴关栏时只记账不唤醒", "那一栏关着，消息留在协同记录里" in agent_src)
 
 # 单会话列表不能把协同里的两条子会话混进去
 single = asyncio.run(chat_api.list_sessions({"u": "admin"}))
@@ -314,15 +315,15 @@ check("三块之间不留缝", "gap: 0;" in css and ".duo-body > * + * { margin-
 check("顶边只画一条线", ".duo-lane" in css and "border: 1px solid var(--line); border-top: 0" in css)
 
 # 一个页面一个会话：左轨点谁，中间就换成谁的会话
-check("左轨列出测试者A与B", 'id="duo-a-tab"' in html and 'id="duo-b-tab"' in html)
-check("左轨文案就叫测试者", "测试者A" in html and "测试者B" in html)
+check("左轨按组渲染，每栏一行", 'id="duo-rail"' in html and "function duoRenderRail(" in js and "data-lane-tab" in js)
+check("左轨文案就叫模型", "模型A" in html and "模型B" in html and "测试者" not in html and "测试者" not in js)
 check("两栏同住一个舞台", 'id="duo-stage"' in html and html.index('id="duo-stage"') < html.index('data-lane="a"'))
 check("默认只摆A这一栏", 'class="duo-lane active" data-lane="a"' in html and 'class="duo-lane" data-lane="b"' in html)
 check("左轨在最左、协同记录在最右", html.index('id="duo-rail"') < html.index('id="duo-stage"') < html.index('id="duo-peer-list"'))
 check("只显示选中那一栏", ".duo-lane.active { display: flex; }" in css and "display: none; flex-direction: column" in css)
 check("切换栏只换舞台内容", "function duoShowLane(" in js and "data-lane-tab" in js)
 check("切回来重新贴到底", 'duoRender(want, "bottom")' in js)
-check("左轨头两行是模型与状态", 'id="duo-a-tabmodel"' in html and 'id="duo-a-tabstate"' in html)
+check("左轨头两行是模型与状态", 'id="duo-a-name"' in html and 'id="duo-a-state"' in html and ".duo-tab-top" in css)
 check("左轨有运行指示", ".duo-tab.run .duo-tab-dot" in css and "duo-blink" in css)
 check("打开会话也保持当前测试者", "duoShowLane(duoStoredTab())" in js)
 
@@ -352,7 +353,7 @@ check("点面板外面或按 Esc 收起", "function duoCloseMenus(" in js and 'e
 check("漏洞卡不再有看证据按钮", "看证据" not in appjs and "data-open-finding" not in appjs)
 check("每栏有单独的停止按钮", 'id="duo-a-stop"' in html and 'id="duo-b-stop"' in html)
 check("关闭态整栏变暗并且输入口锁住", ".duo-lane.off" in css and ".duo-lane.off .duo-composer" in css)
-check("前端会落库单栏开关", "function duoSetLaneActive(" in js and "active_a: !!on" in js)
+check("前端会落库单栏开关", "function duoSetLaneActive(" in js and "body: { active: !!on }" in js)
 check("前端能只停一栏", "function duoStopLane(" in js and "/stop?lane=" in js)
 check("关掉一栏后同时下发只剩另一边", "DUO.lanes[key].active !== false" in js)
 check("三处都有单独的清空按钮", 'id="duo-a-clear"' in html and 'id="duo-b-clear"' in html and 'id="duo-notes-clear"' in html)
@@ -362,7 +363,7 @@ check("清空只删消息不删会话", "/messages`, { method: \"DELETE\" }" in 
 check("历史抽屉有样式", ".history-drawer" in css)
 
 check("前端按栏分流事件", "function duoEvent(" in js and "function duoConsume(" in js)
-check("前端能下发到单栏与两边", "function duoSay(" in js and 'keys.length === 2 ? "both"' in js)
+check("前端能下发到单栏与两边", "function duoSay(" in js and 'keys.length >= duoLaneKeys().length ? "both" : keys[0]' in js)
 check("前端会重置流的序号", "item.seq = 0" in js)
 check("前端轮询目录变化", "duoPollNotes" in js and "data.files" in js)
 check("没有配对时直接进草稿态", "function duoDraft(" in js and "duoBlank" not in js)
@@ -371,7 +372,7 @@ check("下拉里的模型来自接口返回", "state.chatProviders" in js and "f
 check("没有模型时下拉只给一句占位", '<option value="">没有可用模型</option>' in js and "还没有可用" not in js)
 check("没有模型时封掉发送口", "function duoGateSends(" in js and "btn.disabled = !has" in js)
 check("状态标签与隐藏同串写，不被覆盖", 'className = `duo-state${running ? " on" : ""}${ready ? "" : " hidden"}`' in js)
-check("换模型会落库", "provider_a: select.value" in js and "provider_b: select.value" in js)
+check("换模型会落库", "body: { provider: select.value }" in js and "/lanes/${key}`, {" in js)
 check("后端按栏取模型", "pairs.lane_model(pair, item)" in chat_src)
 check("叫醒同伴也按栏取模型", "pairs.lane_model(pair, pairs.lane_of_session" in chat_src)
 check("换模型接口收两栏参数", "provider_a: str | None" in chat_src and "provider_b: str | None" in chat_src)

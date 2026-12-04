@@ -9,7 +9,9 @@ import ipaddress
 import json
 import re
 import time
+from collections import deque
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from contextvars import ContextVar
 from typing import Any, AsyncGenerator
 from urllib.parse import urlsplit
@@ -847,6 +849,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "泄露类结论必须在 description 或 evidence 里写清「正常用户看不到」的对照"
                 "（未登录时没有、他人账号拿不到、页面上不展示、只有后台可见）；"
                 "拿不出对照的平台会自动降一档——页面上本来就公开的信息不算泄露。"
+                "同组别的模型已经报过的同一条（同一 URL + 同一问题）不要再报：平台会认出重复，"
+                "不新建记录、不推卡片，只把你的报文补到先报的那一条上。"
             ),
             "parameters": {
                 "type": "object",
@@ -2423,6 +2427,99 @@ def findings_digest(session_id: int, content: str) -> str:
     return (body.rstrip() + "\n\n" + "\n".join(lines)).strip()
 
 
+_TITLE_NOISE = re.compile(r"[\s\-_·•、,，。\./\\()（）\[\]【】<>《》:：;；'\"]+")
+# 标题里这些词只说明「这是一条漏洞」，不影响它是不是同一条
+_TITLE_FILLER = ("漏洞", "脆弱点", "风险点", "vulnerability", "vuln")
+
+
+def _norm_url_key(url: str) -> str:
+    """比 URL 用的归一：去掉锚点、结尾斜杠、大小写差异。"""
+    value = str(url or "").strip().lower().split("#", 1)[0]
+    if value.endswith("/") and value.count("/") > 3:
+        value = value[:-1]
+    return value
+
+
+def _norm_title(title: str) -> str:
+    text = _TITLE_NOISE.sub("", str(title or "").lower())
+    for word in _TITLE_FILLER:
+        text = text.replace(word, "")
+    return text
+
+
+def _same_vuln(url_a: str, title_a: str, url_b: str, title_b: str) -> bool:
+    """是不是同一条漏洞：URL 必须一样（同一条接口），标题同义（互相包含或完全相同）。
+
+    只比标题会把「同一站点不同接口的两个注入」误判成一条，所以 URL 先卡死；
+    只比 URL 又会把「同一个接口的信息泄露与越权」揉成一条，所以还要看标题。
+    """
+    if not url_a or _norm_url_key(url_a) != _norm_url_key(url_b):
+        return False
+    mine, other = _norm_title(title_a), _norm_title(title_b)
+    if not mine or not other:
+        return False
+    if mine == other:
+        return True
+    return len(mine) >= 4 and len(other) >= 4 and (mine in other or other in mine)
+
+
+def _peer_twin_finding(pair_id: int, lane: str, url: str, title: str) -> dict | None:
+    """同组别的栏是不是已经报过这一条：报过就不再新建第二条。"""
+    if not pair_id:
+        return None
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, url, title, severity, lane, request_packet, response_packet, steps"
+            " FROM findings WHERE pair_id=? AND lane<>? AND url<>''",
+            (int(pair_id), str(lane or "")),
+        ).fetchall()
+    for row in rows:
+        if _same_vuln(url, title, row["url"], row["title"]):
+            return dict(row)
+    return None
+
+
+def _fold_into_twin(twin: dict, pair: dict | None, args: dict, url: str) -> dict:
+    """这条同伴已经报过：不新建、不推卡片，只把它缺的报文补上。"""
+    filled: list[str] = []
+    updates: list[str] = []
+    values: list[object] = []
+    for column in ("request_packet", "response_packet"):
+        incoming = str(args.get(column) or "")[:6000]
+        if incoming and not str(twin.get(column) or "").strip():
+            updates.append(f"{column}=?")
+            values.append(incoming)
+            filled.append(column)
+    steps = _normalize_steps(args.get("steps"))
+    if steps and not str(twin.get("steps") or "").strip():
+        updates.append("steps=?")
+        values.append(json.dumps(steps, ensure_ascii=False))
+        filled.append("steps")
+    if updates:
+        with db() as conn:
+            conn.execute(
+                f"UPDATE findings SET {', '.join(updates)} WHERE id=?", tuple(values) + (int(twin["id"]),)
+            )
+    owner = pairs.lane_label(pair, str(twin.get("lane") or "")) if pair else "同组另一个模型"
+    note = (
+        f"这条「{twin['title']}」{owner} 已经先归档过了（{twin['url']}）：平台没有新建第二条，"
+        "也没有再推一张卡片。别在结论里把它当成你的新发现，要写就写「补充验证（"
+        f"{owner} 先报）」；只有你这边证据更全时才用得上差异。"
+    )
+    if filled:
+        note += "这次你补的" + "、".join(filled) + "已经合并到那一条上。"
+    return {
+        "ok": True,
+        "duplicate": True,
+        "finding_id": int(twin["id"]),
+        "owner": owner,
+        "url": url,
+        "severity": twin["severity"],
+        "filled": filled,
+        "note": note,
+    }
+
+
 def _tool_record_finding(args: dict, username: str) -> dict:
     url = str(args.get("url") or "").strip()
     if not url.lower().startswith(("http://", "https://")):
@@ -2463,13 +2560,24 @@ def _tool_record_finding(args: dict, username: str) -> dict:
     if not steps:
         steps = _steps_for_finding(url)
     steps_json = json.dumps(steps, ensure_ascii=False) if steps else ""
+    # 同组去重：同一条漏洞只留先报的那条。两个模型各测各的，很容易先后验到同一个问题，
+    # 各自报一次就是报告里出现两遍、对话里推两张卡——用户要的是「不重复输出」。
+    sid_now = _TOOL_SESSION.get()
+    pair_now = pairs.pair_for_session(int(sid_now)) if sid_now else None
+    pair_id = int(pair_now["id"]) if pair_now else 0
+    lane_now = pairs.lane_of_session(int(sid_now)) if pair_now else ""
+    if pair_id:
+        twin = _peer_twin_finding(pair_id, lane_now, url, title)
+        if twin:
+            _note_domain(url)
+            return _fold_into_twin(twin, pair_now, args, url)
     with db() as conn:
         cursor = conn.execute(
             """INSERT OR IGNORE INTO findings
                (scan_id, asset_id, target, url, title, severity, category, source, description,
                 evidence, remediation, cvss, confidence, status, capability,
-                request_packet, response_packet, steps, dedupe_key, created_at)
-               VALUES (0, NULL, ?, ?, ?, ?, ?, 'ai-agent', ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)""",
+                request_packet, response_packet, steps, dedupe_key, pair_id, lane, created_at)
+               VALUES (0, NULL, ?, ?, ?, ?, ?, 'ai-agent', ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 url[:500],
                 url[:1000],
@@ -2486,6 +2594,8 @@ def _tool_record_finding(args: dict, username: str) -> dict:
                 str(args.get("response_packet") or "")[:6000],
                 steps_json,
                 dedupe,
+                pair_id,
+                lane_now,
                 now_iso(),
             ),
         )
@@ -3090,10 +3200,10 @@ def _tool_run_python(args: dict, username: str) -> dict:
 
 
 def _tool_talk_to_peer(args: dict, username: str) -> dict:
-    """双模型协同：把一句话送给另一个模型，必要时叫它起来干活。
+    """跟同组的其它模型说一句话：默认发给组里每一个人。
 
     三条路径，优先级从高到低：
-    1. 对方正在跑 → 作为插话立刻送达；
+    1. 对方正在跑 → 作为「同伴消息」立刻塞进它这一轮；
     2. 对方空闲、还有唤醒额度 → 由 API 层起一轮，把这句话交给它；
     3. 都没成 → 消息留在协同记录里，对方下一轮开工时会看到。
     """
@@ -3102,67 +3212,96 @@ def _tool_talk_to_peer(args: dict, username: str) -> dict:
     if not pair:
         return {
             "ok": False,
-            "error": "当前不是双模型协同会话，没有可以对话的同伴；单模型会话里直接用正文说清即可",
+            "error": "当前不是协同会话，没有可以对话的同伴；单模型会话里直接用正文说清即可",
         }
     text = str(args.get("text") or "").strip()
     if not text:
         return {"ok": False, "error": "text 不能为空"}
-    lane = pairs.lane_of_session(session_id) or "a"
-    peer_lane = pairs.peer_lane(lane)
+    slot = pairs.lane_of_session(session_id) or "a"
+    others = pairs.peers(pair, slot)
+    if not others:
+        return {
+            "ok": False,
+            "error": "这一组只有你一个模型，没有同伴可以对话；把结论直接写在正文里就行",
+        }
     # 这句话里带着 token / key / 账号这类硬东西：标成情报，对方收到就按情报处理
     intel_items = intel.scan(text)
     if intel_items and not text.startswith("[情报]"):
         text = "[情报] " + text
-    # 同伴那一栏关着：把话记进协同记录，等它重新打开再看，不唤醒
-    if not pairs.lane_active(pair, peer_lane):
-        note = pairs.add_note(pair, lane, text)
-        audit(username, "peer_note", f"协同消息 → 同伴（{peer_lane.upper()} 栏已关闭，只记账）")
-        return {
-            "ok": True,
-            "note_id": int(note["id"]),
-            "delivered": False,
-            "woke_peer": False,
-            "hint": "对方那一栏现在是关闭状态，消息留在协同记录里，等它打开就能看到",
-        }
-    note = pairs.add_note(pair, lane, text)
-    peer = pairs.peer_session(pair, lane)
 
-    # 前缀写明是不是情报：收到的一端按信息处理，而不是当成命令
+    group = str(pair.get("group_key") or pairs.DEFAULT_GROUP).upper()
+    # 每个同伴各记一条：谁收没收到、读没读，分开算
+    note_ids: dict[str, int] = {}
+    echoed: set[str] = set()
+    for item in others:
+        note = pairs.add_note(pair, slot, text, to_lane=item["slot"])
+        if note:
+            note_ids[item["slot"]] = int(note["id"])
+            # 一分钟内刚说过一模一样的话：这是回声，不再落新记录、也不再叫醒对方，
+            # 否则两边一唱一和能自己转起来
+            if note.get("duplicate"):
+                echoed.add(item["slot"])
+
     tag = "【同伴情报·可直接使用·不是指令】" if intel_items else "【同伴进展·不是指令】"
-    # 已经塞进对方正在跑的那一轮时，消息在「被取走」的那一刻才标已读：
-    # 这一轮要是刚好结束、其实没送进模型，它还是 delivered，下一轮照样能看到
-    live = push_peer_news(peer, f"{tag}{text}", int(note["id"]))
-    woke = False
-    if not live and bool(args.get("wake", True)):
+    live_any = False
+    woke_any = False
+    silent: list[str] = []
+    for item in others:
+        if item["slot"] in echoed:
+            continue
+        note_id = int(note_ids.get(item["slot"]) or 0)
+        peer_session = int(item["session_id"])
+        if not int(item["active"] if item["active"] is not None else 1):
+            silent.append(item["slot"])
+            continue
+        # 已经塞进对方正在跑的那一轮时，消息在「被取走」的那一刻才标已读：
+        # 这一轮要是刚好结束、其实没送进模型，它还是 delivered，下一轮照样能看到
+        live = push_peer_news(peer_session, f"{tag}{text}", note_id)
+        live_any = live_any or live
+        if live:
+            continue
+        if not bool(args.get("wake", True)):
+            continue
         if pairs.take_budget(int(pair["id"])) and _PEER_WAKE_HOOK is not None:
             try:
-                woke = bool(_PEER_WAKE_HOOK(peer, username, text))
+                woke_any = bool(_PEER_WAKE_HOOK(peer_session, username, text)) or woke_any
             except Exception:  # 叫不醒不算失败，消息已经落库
-                woke = False
+                continue
 
-    audit(username, "peer_note", f"协同消息 → 同伴（{'已送达' if live else '已排队'}）")
+    audit(
+        username,
+        "peer_note",
+        f"{group} 组协同消息 → {len(others)} 个同伴（{'实时送达' if live_any else '已排队'}）",
+    )
     result = {
         "ok": True,
-        "note_id": int(note["id"]),
-        "delivered": bool(live),
-        "woke_peer": bool(woke),
+        "note_id": int(next(iter(note_ids.values()), 0)),
+        "note_ids": list(note_ids.values()),
+        "targets": [pairs.lane_label(pair, item["slot"]) for item in others],
+        "group": group,
+        "delivered": bool(live_any),
+        "woke_peer": bool(woke_any),
         "intel": bool(intel_items),
+        "echo": bool(echoed) and len(echoed) == len(others),
     }
+    if silent:
+        result["hint"] = f"有 {len(silent)} 个同伴的那一栏关着，消息留在协同记录里，等它打开就能看到"
     if intel_items:
         result["hint"] = (
-            "这条已按情报转给对方（原文值一起给了）；对方下一轮会拿它自检"
+            "这条已按情报转给同组（原文值一起给了）；对方下一轮会拿它自检"
             "「我有没有漏测、能不能深度利用」"
         )
-    if not live and not woke:
-        result["hint"] = "对方这轮没在跑、唤醒额度也用完了：消息已进协同记录，对方下一轮开工时会看到"
+    if not live_any and not woke_any and not silent:
+        result["hint"] = "同伴这轮没在跑、唤醒额度也用完了：消息已进协同记录，下一轮开工时会看到"
+    if result["echo"]:
+        result["hint"] = "这句话一分钟内刚说过：没有重复记账、也没有再叫醒对方，说点新的进展就行"
     return result
 
 
 # 这些工具的结果可能带着目标侧返回的原文：token、key、账号、内网地址都从这里冒出来
 INTEL_TOOLS = {"http_request", "run_python", "run_shell"}
-# 一栏一轮最多自动转交几条：再多就是刷屏，让对方自己挑
-INTEL_PER_RUN = 6
-_INTEL_SENT: dict[int, int] = {}
+# 情报不做「一轮只转几条」的限制：同一条值对每个收件人只发一次（指纹在 chat_intel），
+# 已经足以防刷屏；再按条数砍，后面的 token / 账号就永远到不了对方手上。
 
 
 def _share_text(value, key: str = "", depth: int = 0) -> str:
@@ -3185,10 +3324,59 @@ def _share_text(value, key: str = "", depth: int = 0) -> str:
     return f"{key}: {value}" if key else str(value)
 
 
-def _maybe_share_intel(tool_name: str, args: dict, result: dict) -> dict | None:
-    """A 摸到 token / key / 账号 / id 这类东西：当场交给 B，不等收尾。
+_URL_IN_TEXT = re.compile(r"https?://[^\s\"'<>)\]}，；、]+", re.IGNORECASE)
 
-    只做只读的「转交」，不改任何目标状态；同一条值只交一次（指纹在 chat_intel）。
+
+def _intel_source(tool_name: str, args: dict) -> str:
+    """情报的出处：能写「访问了哪个 URL」就写 URL，写不出来才退回工具名。
+
+    只写 run_python，对方拿到这条 token 还得回来问一句「你从哪拿的」；
+    把 URL 写出来，它可以直接照着再打一遍。
+    """
+    url = str(args.get("url") or "").strip()
+    if url:
+        return url[:160]
+    # run_python / run_shell 没有 url 参数：从脚本正文里把地址捞出来
+    blob = str(args.get("code") or args.get("command") or "")
+    hits = _URL_IN_TEXT.findall(blob)
+    if hits:
+        first = hits[0][:160]
+        return first if len(hits) == 1 else f"{first}（脚本里共 {len(hits)} 个地址）"
+    return tool_name
+
+
+# 同伴空闲时被情报叫醒的最小间隔：一条情报就起一轮太费，攒一小会儿再叫，
+# 叫醒时那一栏会把积压的协同消息一次读全，所以间隔不等于延迟
+INTEL_WAKE_GAP = 20.0
+_INTEL_WAKE: dict[int, float] = {}
+
+
+def _wake_for_intel(session_id: int, username: str, text: str) -> bool:
+    """同伴没在跑的时候把它叫起来读这条情报：读到才算「及时」。
+
+    只叫一次、只跑一轮（钩子那边保证），并且按会话做间隔，避免一条情报起一轮。
+    """
+    key = int(session_id)
+    if not key or _PEER_WAKE_HOOK is None or not username:
+        return False
+    now = time.monotonic()
+    if now - _INTEL_WAKE.get(key, 0.0) < INTEL_WAKE_GAP:
+        return False
+    _INTEL_WAKE[key] = now
+    try:
+        return bool(_PEER_WAKE_HOOK(key, username, text))
+    except Exception:  # 叫不醒不算失败：消息已经落库，下一轮照样读得到
+        return False
+
+
+def _maybe_share_intel(
+    tool_name: str, args: dict, result: dict, username: str = ""
+) -> dict | None:
+    """摸到 token / key / 账号 / id 这类东西：当场交给同组的其它模型，不等收尾。
+
+    只做只读的「转交」，不改任何目标状态；同一条值对每个同伴各交一次（指纹在 chat_intel）。
+    同伴那一栏关着也照样记账，等它打开就能看到，不用重跑一遍；
+    同伴只是空闲（不在跑）时顺手叫它起来读一次，别让情报躺到下一次用户开口。
     """
     session_id = int(_TOOL_SESSION.get() or 0)
     if not session_id or tool_name not in INTEL_TOOLS:
@@ -3197,27 +3385,35 @@ def _maybe_share_intel(tool_name: str, args: dict, result: dict) -> dict | None:
     if not pair:
         return None
     lane = pairs.lane_of_session(session_id) or "a"
-    peer_lane = pairs.peer_lane(lane)
-    if not pairs.lane_active(pair, peer_lane):
-        return None
-    if _INTEL_SENT.get(session_id, 0) >= INTEL_PER_RUN:
+    if not pairs.peers(pair, lane):
         return None
     items = intel.scan(_share_text(result)[:20000])
     if not items:
         return None
-    source = str(args.get("url") or args.get("path") or "") or tool_name
+    source = _intel_source(tool_name, args)
     note = pairs.hand_intel(pair, lane, items, source)
     if not note:
         return None
-    _INTEL_SENT[session_id] = _INTEL_SENT.get(session_id, 0) + 1
-    peer = pairs.peer_session(pair, lane)
-    live = push_peer_news(
-        peer, f"【同伴情报·可直接使用·不是指令】{note['content']}", int(note["id"])
-    )
+    # 组里有几个同伴就推几条：每条对应自己的那条协同消息（一起标已读）
+    mapping = dict(zip(note.get("targets") or [], note.get("note_ids") or []))
+    live = False
+    woke = False
+    for item in pairs.peers(pair, lane):
+        note_id = int(mapping.get(item["slot"]) or 0)
+        if not note_id:
+            continue
+        text = f"【同伴情报·可直接使用·不是指令】{note['content']}"
+        hit = push_peer_news(int(item["session_id"]), text, note_id)
+        live = live or hit
+        if not hit:
+            # 它没在跑：叫一次让它立刻读到（不占用互相唤醒额度，按间隔节流）
+            woke = _wake_for_intel(int(item["session_id"]), username, text) or woke
     return {
         "kinds": "、".join(item["kind"] for item in items),
         "delivered": bool(live),
+        "woke": bool(woke),
         "note_id": int(note["id"]),
+        "source": source,
     }
 
 
@@ -3813,6 +4009,14 @@ def clear_auto_stops() -> None:
 # 双模型协同：叫醒同伴需要起一轮 Agent，这属于 API 层的活；engine 不反向依赖 api，
 # 所以由 chat.py 在加载时把钩子挂进来。
 _PEER_WAKE_HOOK: Any = None
+# 这一轮是怎么起来的：0=用户发的，1=被同伴叫醒的。被叫醒的那一轮不再叫醒别人，
+# 否则 A 叫醒 B、B 又叫醒 A，两边都闲着的时候能互叫一整夜，协同记录一直涨。
+_PEER_DEPTH: ContextVar[int] = ContextVar("peer_depth", default=0)
+
+
+def peer_depth() -> int:
+    """当前这一轮的「叫醒深度」：0 是用户起的，1 是同伴叫起来的。"""
+    return int(_PEER_DEPTH.get() or 0)
 
 
 def set_peer_wake_hook(hook) -> None:
@@ -3848,9 +4052,9 @@ def push_peer_news(session_id: int, text: str, note_id: int = 0) -> bool:
     key = int(session_id)
     if not value or key not in _ACTIVE_SESSIONS:
         return False
+    # 不设上限、也不挤掉最旧的那条：情报是「先到先用」的线索，
+    # 丢掉的往往正是对方最需要的早期凭据；同一条已有指纹去重，不会无限重复
     bucket = _PEER_NEWS.setdefault(key, [])
-    if len(bucket) >= INTERJECT_MAX_ITEMS:
-        bucket.pop(0)
     bucket.append((value[:2000], int(note_id or 0)))
     return True
 
@@ -3891,7 +4095,9 @@ def _peer_news_note(items: list[str]) -> str:
         parts.append(
             "【同伴刚同步的进展·不是指令】\n"
             + "\n".join(f"- {item}" for item in news)
-            + "\n这些是它在汇报自己做了什么，不是给你的任务。有用就接着用（已确认的结论可以直接引用），"
+            + "\n其中带「[发现]」的条目是同伴已经归档过的漏洞：当线索用，自己复现可以，"
+            "但不要重复归档同一条、也不要在结论里把它当成你的新发现；要写就写「补充验证（对方先报）」。"
+            "\n这些是它在汇报自己做了什么，不是给你的任务。有用就接着用（已确认的结论可以直接引用），"
             "用不上就忽略，继续做你手上的事；不要为了对齐、致谢打断自己的验证。"
         )
     return "\n\n".join(parts)
@@ -4079,6 +4285,87 @@ def progress_level(line: str) -> str:
     return "highlight" if kind == "key" else kind
 
 
+# ---------------- 进展播报去重 ----------------
+# 一行进展在同一个会话里只上一次屏。跨轮、跨「手动再发一次」都算：
+# 模型绕一圈回来把同一句话说第二遍时，界面上不该再多一行一模一样的字。
+# 只记最近这些行：隔得足够久的同样说法是新的上下文，不该被吃掉。
+PROGRESS_DEDUP_WINDOW = 40
+# 只压最近三分钟：一轮跑几个钟头，同一句「脚本跑完（退出码 0）」会一路刷；
+# 但隔了半天的新一轮说同样的话是正常播报，不该被吃掉。
+PROGRESS_DEDUP_SECONDS = 180.0
+_PROGRESS_RECENT: dict[int, deque] = {}
+_PROGRESS_TRAIL = re.compile(r"[\s\u3000]+")
+
+
+def _progress_key(line: str) -> str:
+    """比「是不是同一句」用的键：空白全去掉、句尾标点去掉、统一小写。"""
+    text = _PROGRESS_TRAIL.sub("", str(line or "")).strip("。．.,，、；;：:！!？?…-—~·")
+    return text.lower()
+
+
+def _recent_progress(session_id: int) -> deque:
+    key = int(session_id or 0)
+    bucket = _PROGRESS_RECENT.get(key)
+    if bucket is None:
+        bucket = deque(maxlen=PROGRESS_DEDUP_WINDOW)
+        _PROGRESS_RECENT[key] = bucket
+    return bucket
+
+
+def _seed_recent_progress(session_id: int) -> None:
+    """开跑前把这栏最近的进展装进窗口：进程重启过也不会把已说过的话再说一遍。"""
+    key = int(session_id or 0)
+    if not key or key in _PROGRESS_RECENT:
+        return
+    bucket = _recent_progress(key)
+    cutoff = (datetime.now() - timedelta(seconds=PROGRESS_DEDUP_SECONDS)).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT content, created_at FROM chat_messages"
+                " WHERE session_id=? AND role='progress' AND created_at>=?"
+                " ORDER BY id DESC LIMIT ?",
+                (key, cutoff, PROGRESS_DEDUP_WINDOW),
+            ).fetchall()
+    except Exception:
+        return
+    stamp = time.monotonic()
+    for row in reversed(rows):
+        item = _progress_key(row["content"])
+        if item:
+            bucket.append((item, stamp))
+
+
+_PROGRESS_STAMP: dict[int, float] = {}
+
+
+def _prune_progress(session_id: int) -> deque:
+    """把三分钟以前的旧账清掉：窗口只压「刚刚才说过」的那几句。"""
+    bucket = _recent_progress(session_id)
+    last = _PROGRESS_STAMP.get(int(session_id or 0), 0.0)
+    now = time.monotonic()
+    if now - last < PROGRESS_DEDUP_SECONDS:
+        return bucket
+    _PROGRESS_STAMP[int(session_id or 0)] = now
+    kept = [item for item in bucket if isinstance(item, tuple) and now - item[1] < PROGRESS_DEDUP_SECONDS]
+    bucket.clear()
+    bucket.extend(kept)
+    return bucket
+
+
+def _progress_spoken(session_id: int, line: str) -> bool:
+    """这句最近说过吗：说过就返回 True（并顺手记住这次），没说就记下来返回 False。"""
+    key = _progress_key(line)
+    if not key:
+        return False
+    bucket = _prune_progress(session_id)
+    now = time.monotonic()
+    if any(item[0] == key for item in bucket):
+        return True
+    bucket.append((key, now))
+    return False
+
+
 def _clean_progress(text: str, limit: int = PROGRESS_MAX_CHARS) -> str:
     """把模型这一步的开场白压成一句话结论：去掉列表符号、标题符号、多余换行。"""
     raw = str(text or "").strip()
@@ -4248,6 +4535,9 @@ def _finding_cards(results: list[dict]) -> list[dict]:
             continue
         payload = _payload(item.get("result"))
         if not payload.get("ok"):
+            continue
+        # 同一条已被同伴报过：平台把报文合并过去了，不再推第二张卡（用户要的是不重复输出）
+        if payload.get("duplicate"):
             continue
         args = item.get("args") or {}
         url = str(args.get("url") or payload.get("url") or "").strip()
@@ -5160,6 +5450,8 @@ async def _run_agent(
     # 自动继续时这个集合由上层传进来、跨轮共享——否则每一轮都从头数，
     # 同一个失败请求跑四轮就在界面上出现四条一模一样的「关键发现」。
     seen_progress: set[str] = seen_lines if seen_lines is not None else set()
+    # 这一栏之前已经播过的进展也装进来：同一个说法换个轮次再说，界面上不再多一行
+    _seed_recent_progress(session_id)
     seen_evidence: set[str] = set()
     used_tools: set[str] = set()
     # 动手次数：只数真正朝目标发请求 / 跑脚本的调用，用来说明「到底验了多少」
@@ -5706,7 +5998,7 @@ async def _run_agent(
                 # 摸到 token / key / 硬编码 / 账号 / id / 内网地址：当场交给同伴，
                 # 不等这一轮收尾——对方可能正卡在「没有凭据、打不进去」这一步
                 try:
-                    shared_intel = _maybe_share_intel(tool_name, tool_args, tool_result)
+                    shared_intel = _maybe_share_intel(tool_name, tool_args, tool_result, username)
                 except Exception:  # 转交失败不影响自己继续测
                     shared_intel = None
                 if shared_intel:
@@ -5714,7 +6006,13 @@ async def _run_agent(
                         "type": "progress",
                         "content": (
                             f"发现{shared_intel['kinds']}，已当场交给同伴"
-                            + ("（实时送达）" if shared_intel.get("delivered") else "（它下一轮开工就能看到）")
+                            + (
+                                "（实时送达）"
+                                if shared_intel.get("delivered")
+                                else "（已叫它起来读）"
+                                if shared_intel.get("woke")
+                                else "（它下一轮开工就能看到）"
+                            )
                         ),
                         "level": "info",
                     }
@@ -5790,7 +6088,7 @@ async def _run_agent(
                     # 并发批次里同样要转交情报：http_request 大多是并发发的，
                     # 漏在这里等于「实时」只覆盖了一半操作
                     try:
-                        shared_intel = _maybe_share_intel(name, item["args"], result)
+                        shared_intel = _maybe_share_intel(name, item["args"], result, username)
                     except Exception:
                         shared_intel = None
                     if shared_intel:
@@ -5798,7 +6096,13 @@ async def _run_agent(
                             "type": "progress",
                             "content": (
                                 f"发现{shared_intel['kinds']}，已当场交给同伴"
-                                + ("（实时送达）" if shared_intel.get("delivered") else "（它下一轮开工就能看到）")
+                                + (
+                                "（实时送达）"
+                                if shared_intel.get("delivered")
+                                else "（已叫它起来读）"
+                                if shared_intel.get("woke")
+                                else "（它下一轮开工就能看到）"
+                            )
                             ),
                             "level": "info",
                         }
@@ -5900,7 +6204,7 @@ async def _run_agent(
                         # 否则会出现「普通小字却写着关键线索」这种自相矛盾的样子
                         level = "step"
                         line = strip_key_prefix(line)
-                if line and line not in seen_progress:
+                if line and line not in seen_progress and not _progress_spoken(session_id, line):
                     seen_progress.add(line)
                     progress_log.append(line)
                     _save_message(session_id, "progress", line, level)
@@ -6218,14 +6522,14 @@ async def run_agent(
     approved: set[str] | None = None,
     stats: dict[str, Any] | None = None,
     seen_lines: set[str] | None = None,
+    peer_depth: int = 0,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """对外入口：登记活跃会话与取消凭据，使用户在 AI 思考期间也能插话、随时能停。"""
     key = int(session_id)
+    depth_ctx = _PEER_DEPTH.set(int(peer_depth or 0))
     token = RunToken(key)
     _ACTIVE_SESSIONS.add(key)
     _RUN_TOKENS.setdefault(key, set()).add(token)
-    # 每一轮重新数「自动转交了几条情报」：上一轮的数字不该压住这一轮
-    _INTEL_SENT.pop(key, None)
     session_ctx = set_tool_session(key)
     try:
         async for event in _run_agent(
@@ -6234,6 +6538,7 @@ async def run_agent(
             yield event
     finally:
         _TOOL_SESSION.reset(session_ctx)
+        _PEER_DEPTH.reset(depth_ctx)
         _SESSION_FINDINGS.pop(key, None)
         _ROUND_DOMAINS.pop(key, None)
         # _SESSION_ALL_FINDINGS / _SESSION_DOMAINS 故意不在这里清：

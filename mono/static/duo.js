@@ -5,13 +5,52 @@
  */
 const DUO = {
   pair: null,
-  lanes: { a: null, b: null },
+  // 当前组里的栏：a~f。点哪个组的模型就切到哪个组，一次只看一个人干活
+  lanes: {},
+  keys: [],
+  labels: { a: "", b: "" },
   names: { a: "", b: "" },
+  groups: [],
+  group: "P",
   notes: [],
   lastNote: 0,
   timer: 0,
   tab: "a",
 };
+
+// 组里有哪些栏：以服务端返回的 lane_list 为准，没有就退回 a/b
+function duoLaneKeys() {
+  const keys = (DUO.keys || []).filter((key) => DUO.lanes[key]);
+  return keys.length ? keys : ["a", "b"];
+}
+
+function duoLabel(key) {
+  return (DUO.labels && DUO.labels[key]) || `模型${String(key || "").toUpperCase()}`;
+}
+
+/* 舞台里的栏是克隆出来的：a 那一节当模板，c~f 用它的结构生成，
+   id / data-lane 全部换成自己的，事件再绑一次 */
+function duoEnsureLaneDom(slot) {
+  const exists = document.querySelector(`#duo-stage .duo-lane[data-lane="${slot}"]`);
+  if (exists) return exists;
+  const tpl = document.querySelector('#duo-stage .duo-lane[data-lane="a"]');
+  if (!tpl) return null;
+  const node = tpl.cloneNode(true);
+  node.dataset.lane = slot;
+  node.classList.remove("active");
+  node.querySelectorAll("[id]").forEach((el) => {
+    el.id = el.id.replace(/^duo-a-/, `duo-${slot}-`);
+  });
+  node.querySelectorAll("[data-lane]").forEach((el) => {
+    if (el !== node) el.dataset.lane = slot;
+  });
+  const name = node.querySelector(".duo-lane-name");
+  if (name) name.textContent = `模型${slot.toUpperCase()}`;
+  const placeholder = node.querySelector("textarea");
+  if (placeholder) placeholder.placeholder = `只交代模型${slot.toUpperCase()}，例如：你负责跑接口清单`;
+  document.getElementById("duo-stage").appendChild(node);
+  return node;
+}
 
 function duoEl(key) {
   return document.getElementById(`duo-${key}-messages`);
@@ -42,14 +81,18 @@ function duoBudget(count) {
   if (!chip) return;
   const left = Number(count || 0);
   chip.classList.remove("hidden");
-  chip.textContent = `互相唤醒 ${left} 次`;
-  chip.classList.toggle("low", left <= 0);
+  // 负数 = 不限次：不给「还剩几次」的数字，免得看起来像快用完了
+  chip.textContent = left < 0 ? "互相唤醒 不限次" : `互相唤醒 ${left} 次`;
+  chip.classList.toggle("low", left === 0);
+  chip.title = left < 0
+    ? "情报与交接会一直送，不按次数掐断"
+    : "两个模型互相叫醒的次数，用完只记账不再打断对方";
 }
 
 // 没配模型时把发送口封掉，别让人点了才弹一句「没有可用模型」
 function duoGateSends(ready) {
   const has = ready === undefined ? duoReadyProviders().length > 0 : !!ready;
-  ["a", "b"].forEach((key) => {
+  duoLaneKeys().forEach((key) => {
     const lane = DUO.lanes[key];
     const off = !!lane && lane.active === false;
     const form = document.getElementById(`duo-${key}-form`);
@@ -94,12 +137,12 @@ async function duoSetLaneActive(key, on) {
     return;
   }
   try {
-    const pair = await api(`/api/chat/pairs/${DUO.pair.id}`, {
+    await api(`/api/chat/pairs/${DUO.pair.id}/lanes/${key}`, {
       method: "PATCH",
-      body: key === "a" ? { active_a: !!on } : { active_b: !!on },
+      body: { active: !!on },
     });
-    DUO.pair = pair;
-    toast(on ? `测试者${key.toUpperCase()} 已开启` : `测试者${key.toUpperCase()} 已关闭，只剩另一边干活`);
+    toast(on ? `${duoLabel(key)} 已开启` : `${duoLabel(key)} 已关闭，这一栏不再接活`);
+    duoRefreshGroups().catch(() => {});
   } catch (error) {
     lane.active = !on;
     duoApplyActive(key);
@@ -107,9 +150,9 @@ async function duoSetLaneActive(key, on) {
   }
 }
 
-/* 一个页面只摆一个会话：点「测试者A / 测试者B」，中间换成谁的工作过程 */
+/* 一个页面只摆一个会话：点谁看谁，中间换成谁的工作过程 */
 function duoShowLane(key, focus) {
-  const want = key === "b" ? "b" : "a";
+  const want = DUO.lanes[key] ? key : duoLaneKeys()[0];
   DUO.tab = want;
   document.querySelectorAll("#duo-stage .duo-lane").forEach((box) => {
     box.classList.toggle("active", box.dataset.lane === want);
@@ -128,9 +171,10 @@ function duoShowLane(key, focus) {
 
 function duoStoredTab() {
   try {
-    return localStorage.getItem("duo.tab") === "b" ? "b" : "a";
+    const saved = localStorage.getItem("duo.tab") || "";
+    return DUO.lanes[saved] ? saved : duoLaneKeys()[0];
   } catch (error) {
-    return "a";
+    return duoLaneKeys()[0];
   }
 }
 
@@ -157,7 +201,7 @@ async function duoClearLane(key) {
 
 /* 栏头的齿轮：模型以外的配置都收进它展开的面板，点别处或按 Esc 收起 */
 function duoCloseMenus(except) {
-  ["a", "b"].forEach((key) => {
+  duoLaneKeys().forEach((key) => {
     if (key === except) return;
     const menu = document.getElementById(`duo-${key}-menu`);
     const gear = document.getElementById(`duo-${key}-gear`);
@@ -204,7 +248,7 @@ async function duoStopLane(key) {
   lane.typing = "";
   duoSetState(key);
   duoRender(key, "");
-  toast(`测试者${key.toUpperCase()} 已停止`);
+  toast(`${duoLabel(key)} 已停止`);
 }
 
 function duoSetState(key) {
@@ -226,15 +270,19 @@ function duoSetState(key) {
   // hidden 要跟着 className 一起写：整串覆盖会把隐藏状态冲掉
   chip.className = `duo-state${running ? " on" : ""}${ready ? "" : " hidden"}`;
   // 左轨跟着栏头一起变：谁知道谁在跑、谁被关掉，不用切过去看
-  const tab = document.getElementById(`duo-${key}-tab`);
+  const tab = document.querySelector(`[data-lane-tab="${key}"]`);
   if (tab) {
     tab.classList.toggle("run", running);
     tab.classList.toggle("off", off);
   }
-  const tabState = document.getElementById(`duo-${key}-tabstate`);
-  if (tabState) tabState.textContent = chip.textContent;
-  const tabModel = document.getElementById(`duo-${key}-tabmodel`);
-  if (tabModel) tabModel.textContent = lane.modelName || "未选模型";
+  if (tab) {
+    const tabState = tab.querySelector(".duo-tab-state");
+    if (tabState) tabState.textContent = chip.textContent;
+    const tabModel = tab.querySelector(".duo-tab-model");
+    if (tabModel) tabModel.textContent = lane.modelName || "未选模型";
+    const tabName = tab.querySelector(".duo-tab-name");
+    if (tabName) tabName.textContent = duoLabel(key);
+  }
 }
 
 /* 模型下拉：选项来自 API 中心已经配好并检测通过的那些 */
@@ -261,12 +309,13 @@ function duoStoreDir(value) {
 function duoFillModels() {
   const providers = duoReadyProviders();
   const keys = providers.map((item) => item.key);
-  const fallback = [keys[0] || "", keys[1] || keys[0] || ""];
-  ["a", "b"].forEach((key, index) => {
+  duoLaneKeys().forEach((key, index) => {
     const select = document.getElementById(`duo-${key}-model`);
     if (!select) return;
     const stored = duoStoredModel(key);
-    const want = keys.includes(stored) ? stored : fallback[index];
+    // 组里第 3 个模型没有「默认的第 3 个接口」：没有存过就用第一个
+    const fallback = keys[index] || keys[0] || "";
+    const want = keys.includes(stored) ? stored : fallback;
     select.innerHTML = providers.length
       ? providers.map((item) => `<option value="${esc(item.key)}">${esc(item.name)}${item.model ? ` · ${esc(item.model)}` : ""}</option>`).join("")
       : `<option value="">没有可用模型</option>`;
@@ -325,11 +374,12 @@ function duoMemoryOptions(selected) {
 async function duoFillMemories() {
   const data = await api("/api/memory/spaces").catch(() => ({ spaces: [] }));
   DUO.memories = data.spaces || [];
-  ["a", "b"].forEach((key) => {
+  duoLaneKeys().forEach((key) => {
     const select = document.getElementById(`duo-${key}-memory`);
     if (!select) return;
+    const lane = DUO.lanes[key] || {};
     const current = DUO.pair
-      ? Number((DUO.pair[`memory_${key}`] || 0))
+      ? Number(lane.memory || (DUO.pair[`memory_${key}`] || 0))
       : duoStoredMemory(key);
     select.innerHTML = duoMemoryOptions(current);
     select.value = String(current);
@@ -342,9 +392,9 @@ function duoBindMemorySelect(key, select) {
     const value = Number(select.value || 0);
     duoStoreMemory(key, value);
     select.title = `这一栏读哪份记忆：${duoMemoryFull(select)}`;
-    if (!DUO.pair) return;  // 草稿态：先记着，建配对时按这个来
-    const body = key === "a" ? { memory_a: value } : { memory_b: value };
-    api(`/api/chat/pairs/${DUO.pair.id}`, { method: "PATCH", body })
+    if (!DUO.pair) return;  // 草稿态：先记着，建组时按这个来
+    const body = { memory: value };
+    api(`/api/chat/pairs/${DUO.pair.id}/lanes/${key}`, { method: "PATCH", body })
       .then((pair) => {
         if (pair) DUO.pair = pair;
         toast(`这一栏的记忆已切到「${duoMemoryFull(select)}」，下一轮生效`);
@@ -400,7 +450,8 @@ function duoTypingHtml(lane) {
 function duoBubble(message, index, role) {
   const text = String(message.content || "");
   const streaming = !!message.streaming;
-  const body = message.role === "user" || streaming ? esc(text) : mdLite(text);
+  // 走同一份缓存：一条长结论不因为每次重画就重新解析一遍 Markdown
+  const body = streaming ? esc(text) : (typeof bubbleBody === "function" ? bubbleBody(message, text) : mdLite(text));
   const autoTag = message.auto ? `<span class="chat-auto-tag">自动</span>` : "";
   const copyBtn = streaming
     ? ""
@@ -442,7 +493,15 @@ function duoRender(key, anchor) {
     lane.pinned = true;
     return;
   }
-  const parts = messages.map((message, index) => {
+  // 同样只铺最近这些条：一栏跑一天下来能有上千条，全塞进 DOM 会卡到打不动字
+  const windowSize = Math.max(240, Number(lane.window) || 240);
+  const firstShown = Math.max(0, messages.length - windowSize);
+  const shown = firstShown ? messages.slice(firstShown) : messages;
+  const earlier = firstShown
+    ? `<button class="chat-earlier" data-duo-earlier="${key}" type="button">更早的 ${firstShown} 条已折叠 · 点开</button>`
+    : "";
+  const parts = shown.map((message, offset) => {
+    const index = offset + firstShown;
     if (message.role === "tool" || message.role === "activity") return "";
     if (message.role === "progress") return chatProgress(message);
     if (message.role === "finding") return chatFindingCard(message);
@@ -451,7 +510,7 @@ function duoRender(key, anchor) {
     return duoBubble(message, index, lane.modelName);
   }).join("");
   const keep = chatHasSelection(box) ? captureChatSelection(box) : null;
-  box.innerHTML = parts + duoTypingHtml(lane);
+  box.innerHTML = earlier + parts + duoTypingHtml(lane);
   if (keep) restoreChatSelection(box, keep);
   lane.dirty = false;
   if (!box.clientHeight) return;
@@ -540,7 +599,7 @@ function duoEvent(key, event) {
       const replacing = last && last.role === "progress" && last.level === "loading";
       const same = last && last.role === "progress" && String(last.content || "") === text;
       if (replacing) messages[messages.length - 1] = { role: "progress", content: text, level };
-      else if (!same) messages.push({ role: "progress", content: text, level });
+      else if (!same && !recentProgressDup(messages, text)) messages.push({ role: "progress", content: text, level });
     }
     lane.typing = "继续下一步";
     lane.typingAt = Date.now();
@@ -749,10 +808,13 @@ function duoDraft() {
   DUO.notes = [];
   DUO.lastNote = 0;
   const title = document.getElementById("duo-title");
-  if (title) title.textContent = "双模型协同";
+  if (title) title.textContent = `${DUO.group || "P"} 组协同`;
   document.getElementById("duo-budget")?.classList.add("hidden");
   duoFillModels();
   duoFillMemories().catch(() => {});
+  DUO.keys = ["a", "b"];
+  DUO.labels = { a: "模型A", b: "模型B" };
+  DUO.lanes = {};
   ["a", "b"].forEach((key) => {
     const lane = duoLaneNew(key);
     const select = document.getElementById(`duo-${key}-model`);
@@ -761,10 +823,17 @@ function duoDraft() {
     // 新开一组默认两栏都开；上一组关掉的，这里不继承
     lane.active = true;
     DUO.lanes[key] = lane;
+    const nameBtn = document.getElementById(`duo-${key}-name`);
+    if (nameBtn) nameBtn.textContent = duoLabel(key);
+    const labelInput = document.getElementById(`duo-${key}-label`);
+    if (labelInput) labelInput.value = duoLabel(key);
+    const groupSelect = document.getElementById(`duo-${key}-group`);
+    if (groupSelect) groupSelect.value = DUO.group;
     duoApplyActive(key);
     duoSetState(key);
     duoRender(key, "");
   });
+  duoRenderRail();
   const dir = document.getElementById("duo-workdir");
   if (dir) dir.value = duoStoredDir();
   duoShowLane(duoStoredTab());
@@ -788,6 +857,9 @@ async function duoEnsurePair(text) {
       title: String(text || "").slice(0, 24),
       provider_a: a,
       provider_b: b,
+      group_key: DUO.group || "P",
+      label_a: duoLabel("a"),
+      label_b: duoLabel("b"),
       workdir: dir,
       memory_a: Number(document.getElementById("duo-a-memory")?.value || 0),
       memory_b: Number(document.getElementById("duo-b-memory")?.value || 0),
@@ -817,7 +889,7 @@ async function duoSay(keys, text) {
   }
   const pair = DUO.pair;
   if (!pair) return;
-  const lane = keys.length === 2 ? "both" : keys[0];
+  const lane = keys.length >= duoLaneKeys().length ? "both" : keys[0];
   const res = await api(`/api/chat/pairs/${pair.id}/say`, {
     method: "POST",
     body: { lane, content },
@@ -885,7 +957,7 @@ async function duoDecide(key, actionId, approve, button) {
 async function duoStopAll() {
   if (!DUO.pair) return;
   await api(`/api/chat/pairs/${DUO.pair.id}/stop`, { method: "POST" });
-  ["a", "b"].forEach((key) => {
+  duoLaneKeys().forEach((key) => {
     const lane = DUO.lanes[key];
     if (!lane) return;
     if (lane.ctrl) { lane.ctrl.abort(); lane.ctrl = null; }
@@ -894,7 +966,7 @@ async function duoStopAll() {
     duoSetState(key);
     duoRender(key, "");
   });
-  toast("两栏都已停止");
+  toast("组里所有模型都已停止");
 }
 
 /* 共享目录的实时清单：两个模型写出来的东西都在这条里，每 1.5 秒刷一次 */
@@ -923,8 +995,8 @@ function duoRenderNotes() {  const list = document.getElementById("duo-peer-list
     return;
   }
   list.innerHTML = items.map((note) => {
-    const from = note.from_lane === "a" ? (DUO.names.a || "测试者A") : (DUO.names.b || "测试者B");
-    const to = note.to_lane === "a" ? (DUO.names.a || "测试者A") : (DUO.names.b || "测试者B");
+    const from = duoLabel(note.from_lane);
+    const to = duoLabel(note.to_lane);
     const status = note.status === "read" ? "已读" : note.status === "delivered" ? "已送达" : "待接收";
     // 情报单独标一下：协同记录里一眼能看出「这条是能直接拿去用的东西」，不是普通进展
     const intel = String(note.content || "").startsWith("[情报]");
@@ -954,7 +1026,7 @@ async function duoPollNotes() {
     }
     if (typeof data.budget === "number") duoBudget(data.budget);
     if (Array.isArray(data.files)) duoRenderFiles(data.files);
-    ["a", "b"].forEach((key) => {
+    duoLaneKeys().forEach((key) => {
       const lane = DUO.lanes[key];
       if (!lane || lane.ctrl) return;
       const running = !!(data.running && data.running[key]);
@@ -1031,45 +1103,69 @@ async function duoRefreshHistory() {
 async function duoOpenPair(pairId) {
   const data = await api(`/api/chat/pairs/${pairId}`);
   DUO.pair = data.pair;
-  DUO.names = data.names || { a: "", b: "" };
+  DUO.group = String(data.group || data.pair.group_key || "P").toUpperCase();
+  DUO.labels = data.names ? { ...data.names } : {};
+  DUO.names = { a: duoLabel("a"), b: duoLabel("b") };
   DUO.notes = data.notes || [];
   DUO.lastNote = DUO.notes.length ? Number(DUO.notes[DUO.notes.length - 1].id) : 0;
+  DUO.keys = [];
   duoShowDuo();
-  document.getElementById("duo-title").textContent = data.pair.title || "双模型协同";
+  document.getElementById("duo-title").textContent = data.pair.title || `${DUO.group} 组协同`;
   document.getElementById("duo-workdir").value = data.pair.workdir || "";
   duoFillModels();
+  duoFillMemories().catch(() => {});
   duoBudget(data.budget);
-  ["a", "b"].forEach((key) => {
+
+  const laneList = Array.isArray(data.lane_list) && data.lane_list.length
+    ? data.lane_list
+    : Object.keys(data.lanes || {}).map((slot) => ({ slot }));
+  laneList.forEach((item) => {
+    const slot = String(item.slot || "");
+    if (!slot) return;
+    DUO.keys.push(slot);
+    if (item.label) DUO.labels[slot] = item.label;
+    duoEnsureLaneDom(slot);
+  });
+
+  laneList.forEach((item) => {
+    const key = String(item.slot || "");
+    if (!key) return;
     const lane = duoLaneNew(key);
     const detail = (data.lanes && data.lanes[key]) || {};
-    const memorySelect = document.getElementById(`duo-${key}-memory`);
-    if (memorySelect) {
-      const spaceId = Number((data.memory && data.memory[key]) || 0);
-      memorySelect.innerHTML = duoMemoryOptions(spaceId);
-      memorySelect.value = String(spaceId);
-      memorySelect.title = `这一栏读哪份记忆：${(data.memory && data.memory.names && data.memory.names[key]) || "默认记忆"}`;
-    }
-    lane.sessionId = Number(detail.id || 0);
-    // 这一栏开没开，以配对记录为准
-    const activeKey = key === "a" ? "active_a" : "active_b";
-    lane.active = data.pair[activeKey] === undefined || data.pair[activeKey] === null
-      ? true
-      : !!Number(data.pair[activeKey]);
-    // 这一栏用哪个模型，以配对记录为准：建的时候选的、后来换的，都在这里
-    lane.provider = String((key === "a" ? data.pair.model_a : data.pair.model_b) || detail.provider || "");
-    lane.modelName = (data.names && data.names[key]) || lane.provider || key.toUpperCase();
+    lane.sessionId = Number(item.session_id || detail.id || 0);
+    lane.active = item.active !== false && !(detail.active === false);
+    // 这一栏用哪个模型、叫什么、读哪份记忆，都以组里的配置为准
+    lane.provider = String(item.provider || detail.provider || "");
+    lane.modelName = String(item.model_name || lane.provider || key.toUpperCase());
     lane.messages = duoFromDetail(detail);
     lane.seq = Number(detail.seq || 0);
     lane.running = !!detail.running;
     DUO.lanes[key] = lane;
+
     const select = document.getElementById(`duo-${key}-model`);
     if (select && lane.provider) select.value = lane.provider;
+    const nameBtn = document.getElementById(`duo-${key}-name`);
+    if (nameBtn) nameBtn.textContent = duoLabel(key);
+    const labelInput = document.getElementById(`duo-${key}-label`);
+    if (labelInput) labelInput.value = duoLabel(key);
+    const groupSelect = document.getElementById(`duo-${key}-group`);
+    if (groupSelect) groupSelect.value = DUO.group;
+    const memorySelect = document.getElementById(`duo-${key}-memory`);
+    if (memorySelect) {
+      const spaceId = Number(item.memory || 0);
+      memorySelect.innerHTML = duoMemoryOptions(spaceId);
+      memorySelect.value = String(spaceId);
+      memorySelect.title = `这一栏读哪份记忆：${item.memory_name || "默认记忆"}`;
+    }
     duoStoreModel(key, lane.provider);
+    duoBindLane(key);
     duoRender(key, "bottom");
     duoApplyActive(key);
     duoSetState(key);
     if (lane.running) duoAttach(key).catch(() => {});
   });
+
+  duoRenderRail();
   duoRenderNotes();
   duoRenderFiles([]);
   duoShowLane(duoStoredTab());
@@ -1091,16 +1187,25 @@ async function duoNewSession() {
   const sure = window.confirm("新建会话会把当前这一组的对话、协同记录一起删掉，永久清空，不进历史。继续？");
   if (!sure) return;
   if (pair.workdir) duoStoreDir(pair.workdir);
-  if (DUO.lanes.a?.running || DUO.lanes.b?.running) await duoStopAll().catch(() => {});
+  if (duoLaneKeys().some((key) => DUO.lanes[key] && DUO.lanes[key].running)) {
+    await duoStopAll().catch(() => {});
+  }
   await api(`/api/chat/pairs/${pair.id}`, { method: "DELETE" });
   DUO.pair = null;
   DUO.notes = [];
   DUO.lastNote = 0;
-  duoDraft();
-  duoShowLane("a", true);
+  DUO.labels = {};
+  await duoRefreshGroups();
+  const next = DUO.groups.find((group) => group.pair_id && group.lanes && group.lanes.length);
+  if (next) {
+    await duoOpenPair(next.pair_id);
+  } else {
+    duoDraft();
+    duoShowLane("a", true);
+    document.getElementById("duo-a-input")?.focus();
+  }
   await duoRefreshHistory().catch(() => {});
-  document.getElementById("duo-a-input")?.focus();
-  toast("已新建会话，上一组的内容已永久清空");
+  toast("已新建会话，这一组的内容已永久清空");
 }
 
 async function duoSaveWorkdir() {
@@ -1128,16 +1233,309 @@ async function duoBoot() {
   duoShowDuo();
   duoFillModels();
   await duoFillMemories();
-  const pairs = await api("/api/chat/pairs").catch(() => []);
-  const target = DUO.pair && (pairs || []).some((item) => item.id === DUO.pair.id)
+  // 三组一起取回来：左轨要按组排，不是只显示当前这一对
+  const groups = await duoRefreshGroups();
+  const alive = groups.filter((group) => group.pair_id && group.lanes && group.lanes.length);
+  const target = DUO.pair && alive.some((group) => Number(group.pair_id) === Number(DUO.pair.id))
     ? DUO.pair.id
-    : (pairs && pairs.length ? pairs[0].id : 0);
+    : (alive.length ? alive[0].pair_id : 0);
   if (target) {
     await duoOpenPair(target);
   } else {
     duoDraft();
   }
   await duoRefreshHistory();
+}
+
+/* ---------------- 按栏绑定 ---------------- */
+/* 克隆出来的栏要自己绑一遍：表单、齿轮、开关、模型、名字、组、移出 */
+function duoBindLane(key) {
+  const form = document.getElementById(`duo-${key}-form`);
+  const input = document.getElementById(`duo-${key}-input`);
+  if (form && input && !form.dataset.bound) {
+    form.dataset.bound = "1";
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      duoSay([key], input.value).then(() => { input.value = ""; }).catch((error) => toast(error.message, "error"));
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+  }
+  // 名字改过之后，输入框的提示也跟着叫新名字，别还写着「只交代模型A」
+  if (input) input.placeholder = `只交代${duoLabel(key)}，例如：你负责跑接口清单`;
+  // 名字改过之后，输入框的提示也跟着叫新名字，别还写着「只交代模型A」
+  if (input) input.placeholder = `只交代${duoLabel(key)}，例如：你负责跑接口清单`;
+
+  const click = (id, handler, stop) => {
+    const el = document.getElementById(id);
+    if (!el || el.dataset.bound) return;
+    el.dataset.bound = "1";
+    el.addEventListener("click", (event) => {
+      if (stop) event.stopPropagation();
+      handler(event);
+    });
+  };
+
+  click(`duo-${key}-gear`, () => duoToggleMenu(key), true);
+  click(`duo-${key}-stop`, () => duoStopLane(key).catch((error) => toast(error.message, "error")));
+  click(`duo-${key}-clear`, () => duoClearLane(key).catch((error) => toast(error.message, "error")));
+  click(`duo-${key}-leave`, () => duoLeaveLane(key).catch((error) => toast(error.message, "error")));
+  click(`duo-${key}-name`, () => duoRenameLane(key).catch((error) => toast(error.message, "error")));
+
+  const toggle = document.getElementById(`duo-${key}-on`);
+  if (toggle && !toggle.dataset.bound) {
+    toggle.dataset.bound = "1";
+    toggle.addEventListener("change", () => {
+      duoSetLaneActive(key, toggle.checked).catch((error) => toast(error.message, "error"));
+    });
+  }
+
+  const labelInput = document.getElementById(`duo-${key}-label`);
+  if (labelInput && !labelInput.dataset.bound) {
+    labelInput.dataset.bound = "1";
+    labelInput.addEventListener("change", () => {
+      duoRenameLane(key, labelInput.value).catch((error) => toast(error.message, "error"));
+    });
+  }
+
+  const groupSelect = document.getElementById(`duo-${key}-group`);
+  if (groupSelect && !groupSelect.dataset.bound) {
+    groupSelect.dataset.bound = "1";
+    groupSelect.addEventListener("change", () => {
+      duoMoveLane(key, groupSelect.value).catch((error) => toast(error.message, "error"));
+    });
+  }
+
+  const select = document.getElementById(`duo-${key}-model`);
+  if (select && !select.dataset.bound) {
+    select.dataset.bound = "1";
+    select.addEventListener("change", () => {
+      const lane = DUO.lanes[key];
+      const label = select.selectedOptions[0]?.textContent || select.value;
+      if (lane) { lane.provider = select.value; lane.modelName = label; }
+      duoStoreModel(key, select.value);
+      duoRender(key, "");
+      duoSetState(key);
+      if (!DUO.pair) return;   // 草稿态：选好就记着，建组时按这个来
+      api(`/api/chat/pairs/${DUO.pair.id}/lanes/${key}`, {
+        method: "PATCH",
+        body: { provider: select.value },
+      })
+        .then(() => duoRefreshGroups().catch(() => {}))
+        .catch((error) => {
+          toast(error.message, "error");
+          duoOpenPair(DUO.pair.id).catch(() => {});
+        });
+    });
+  }
+
+  const memorySelect = document.getElementById(`duo-${key}-memory`);
+  if (memorySelect) duoBindMemorySelect(key, memorySelect);
+}
+
+function duoBindRail() {
+  const rail = document.getElementById("duo-rail");
+  if (!rail || rail.dataset.bound) return;
+  rail.dataset.bound = "1";
+  rail.addEventListener("click", (event) => {
+    const add = event.target.closest("[data-add-group]");
+    if (add) {
+      duoAddLaneDialog(add.dataset.addGroup, Number(add.dataset.pair || 0))
+        .catch((error) => toast(error.message, "error"));
+      return;
+    }
+    const tab = event.target.closest("[data-lane-tab]");
+    if (!tab) return;
+    const pairId = Number(tab.dataset.pair || 0);
+    if (pairId && (!DUO.pair || Number(DUO.pair.id) !== pairId)) {
+      duoOpenPair(pairId)
+        .then(() => duoShowLane(tab.dataset.laneTab, true))
+        .catch((error) => toast(error.message, "error"));
+      return;
+    }
+    duoShowLane(tab.dataset.laneTab, true);
+  });
+}
+
+// 左轨：三个组竖着排，每组下面是这个组的模型
+function duoRenderRail() {
+  const rail = document.getElementById("duo-rail");
+  if (!rail) return;
+  const groups = Array.isArray(DUO.groups) && DUO.groups.length
+    ? DUO.groups
+    : [{
+        key: DUO.group || "P",
+        pair_id: DUO.pair ? DUO.pair.id : 0,
+        lanes: duoLaneKeys().map((slot) => ({
+          slot,
+          label: duoLabel(slot),
+          model_name: (DUO.lanes[slot] || {}).modelName || "",
+          active: (DUO.lanes[slot] || {}).active !== false,
+          running: !!(DUO.lanes[slot] || {}).running,
+        })),
+      }];
+  rail.innerHTML = groups.map((group) => {
+    const lanes = group.lanes || [];
+    const current = !!DUO.pair && Number(group.pair_id) === Number(DUO.pair.id);
+    const items = lanes.map((item) => {
+      const lane = DUO.lanes[item.slot] || {};
+      const running = current ? !!lane.running : !!item.running;
+      const off = item.active === false || lane.active === false;
+      const active = current && DUO.tab === item.slot;
+      const state = off ? "已关闭" : running ? "运行中" : (item.session_id ? "空闲" : "待开工");
+      return `<button class="duo-tab${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}"
+        type="button" role="tab" aria-selected="${active}"
+        data-lane-tab="${esc(item.slot)}" data-pair="${group.pair_id || ""}" data-group="${esc(group.key)}"
+        title="看${esc(item.label || item.slot)}的工作过程">
+        <span class="duo-tab-top"><span class="duo-tab-name">${esc(item.label || String(item.slot).toUpperCase())}</span><span class="duo-tab-dot"></span></span>
+        <span class="duo-tab-model">${esc(item.model_name || "未选模型")}</span>
+        <span class="duo-tab-state">${esc(state)}</span>
+      </button>`;
+    }).join("");
+    return `<div class="duo-group" data-group-box="${esc(group.key)}">
+      <div class="duo-group-head"><b>${esc(group.key)} 组</b><em>${lanes.length ? lanes.length + " 个模型" : "空"}</em></div>
+      ${lanes.length ? items : `<p class="duo-group-empty">这个组还没有模型</p>`}
+      ${lanes.length === 1 ? `<p class="duo-group-solo">只有一个模型，不会产生对话</p>` : ""}
+      <button class="duo-add" type="button" data-add-group="${esc(group.key)}" data-pair="${group.pair_id || ""}">+ 加入模型</button>
+    </div>`;
+  }).join("");
+}
+
+async function duoRefreshGroups() {
+  const groups = await api("/api/chat/groups").catch(() => []);
+  DUO.groups = Array.isArray(groups) ? groups : [];
+  duoRenderRail();
+  return DUO.groups;
+}
+
+/* 加入模型：选接口 + 起个名字。组里还没有模型时顺手把这个组建出来 */
+async function duoAddLaneDialog(groupKey, pairId) {
+  const providers = duoReadyProviders();
+  if (!providers.length) {
+    toast("先去「API 中心」配一个模型", "error");
+    return;
+  }
+  const options = providers
+    .map((item) => `<option value="${esc(item.key)}">${esc(item.name)}${item.model ? ` · ${esc(item.model)}` : ""}</option>`)
+    .join("");
+  const overlay = openModal({
+    title: `加入 ${groupKey} 组`,
+    body: `<div class="detail-section"><label>用哪个模型</label>
+        <select class="input" id="duo-add-model">${options}</select></div>
+      <div class="detail-section"><label>这一栏叫什么（协同记录里用它区分谁发给谁）</label>
+        <input class="input" id="duo-add-label" maxlength="20" placeholder="模型C"></div>
+      <p class="hint" style="margin-top:12px">同组的模型才会互相交代；不同组各干各的，互不影响。</p>`,
+    footer: `<button class="btn ghost" id="duo-add-cancel">取消</button>
+             <button class="btn primary" id="duo-add-ok">加入 ${groupKey} 组</button>`,
+  });
+  const close = () => overlay.remove();
+  overlay.querySelector("#duo-add-cancel").addEventListener("click", close);
+  overlay.querySelector("#duo-add-ok").addEventListener("click", async (event) => {
+    const btn = event.currentTarget;
+    const provider = overlay.querySelector("#duo-add-model").value;
+    const label = (overlay.querySelector("#duo-add-label").value || "").trim();
+    if (!provider) { toast("先选一个模型", "error"); return; }
+    btn.disabled = true;
+    try {
+      let target = pairId;
+      if (!target) {
+        const dir = document.getElementById("duo-workdir")?.value.trim() || "";
+        const pair = await api("/api/chat/pairs", {
+          method: "POST",
+          body: {
+            title: `${groupKey} 组协同`,
+            provider_a: provider,
+            label_a: label || "模型A",
+            group_key: groupKey,
+            workdir: dir,
+          },
+        });
+        target = pair.id;
+      } else {
+        await api(`/api/chat/pairs/${target}/lanes`, {
+          method: "POST",
+          body: { provider, label },
+        });
+      }
+      close();
+      await duoRefreshGroups();
+      await duoOpenPair(target);
+      toast(`已加入 ${groupKey} 组`);
+    } catch (error) {
+      btn.disabled = false;
+      toast(error.message, "error");
+    }
+  });
+}
+
+/* 改名：点栏头那个名字，或者设置面板里改。改完协同记录里就按新名字叫 */
+async function duoRenameLane(key, value) {
+  const current = duoLabel(key);
+  const next = value === undefined
+    ? window.prompt("这一栏叫什么？（协同记录里用这个名字区分谁发给谁）", current)
+    : value;
+  if (next === null || next === undefined) return;
+  const name = String(next).trim().slice(0, 20);
+  if (!name) { toast("名字不能为空", "error"); return; }
+  if (name === current) return;
+  DUO.labels = { ...DUO.labels, [key]: name };
+  const btn = document.getElementById(`duo-${key}-name`);
+  if (btn) btn.textContent = name;
+  const input = document.getElementById(`duo-${key}-label`);
+  if (input) input.value = name;
+  DUO.names = { a: duoLabel("a"), b: duoLabel("b") };
+  duoRenderNotes();
+  duoRenderRail();
+  if (DUO.pair) {
+    await api(`/api/chat/pairs/${DUO.pair.id}/lanes/${key}`, {
+      method: "PATCH",
+      body: { label: name },
+    });
+    await duoRefreshGroups();
+  }
+}
+
+/* 换组：这一栏连同聊天记录搬到目标组，原来那组少一个人 */
+async function duoMoveLane(key, groupKey) {
+  const target = String(groupKey || "").toUpperCase();
+  if (!target || target === DUO.group) return;
+  if (!DUO.pair) {
+    DUO.group = target;
+    duoRenderRail();
+    return;
+  }
+  const data = await api(`/api/chat/pairs/${DUO.pair.id}/lanes/${key}`, {
+    method: "PATCH",
+    body: { group: target },
+  });
+  toast(`已把 ${duoLabel(key)} 移到 ${target} 组`);
+  DUO.pair = null;
+  await duoRefreshGroups();
+  const next = DUO.groups.find((group) => group.key === target && group.pair_id);
+  if (next && Number(next.pair_id) === Number(data.pair_id)) await duoOpenPair(next.pair_id);
+  else {
+    const stay = DUO.groups.find((group) => group.key !== target && group.lanes && group.lanes.length);
+    if (stay) await duoOpenPair(stay.pair_id);
+    else duoDraft();
+  }
+}
+
+/* 移出这一组：它的对话一起删掉，组里其它模型不受影响 */
+async function duoLeaveLane(key) {
+  if (!DUO.pair) return;
+  if (!window.confirm(`把 ${duoLabel(key)} 移出这一组？它的对话会一起删掉，不能恢复。`)) return;
+  await api(`/api/chat/pairs/${DUO.pair.id}/lanes/${key}`, { method: "DELETE" });
+  delete DUO.lanes[key];
+  DUO.pair = null;
+  await duoRefreshGroups();
+  const stay = DUO.groups.find((group) => group.lanes && group.lanes.length);
+  if (stay) await duoOpenPair(stay.pair_id);
+  else duoDraft();
+  toast("已移出这一组");
 }
 
 /* ---------------- 事件接线 ---------------- */
@@ -1150,6 +1548,18 @@ document.addEventListener("DOMContentLoaded", () => {
     const key = laneEl ? laneEl.dataset.lane : "";
     const lane = DUO.lanes[key];
     if (!lane) return;
+    const more = event.target.closest("[data-duo-earlier]");
+    if (more) {
+      const key = more.dataset.duoEarlier;
+      const laneNow = DUO.lanes[key];
+      const boxNow = duoEl(key);
+      const beforeHeight = boxNow ? boxNow.scrollHeight : 0;
+      const beforeTop = boxNow ? boxNow.scrollTop : 0;
+      if (laneNow) laneNow.window = (Number(laneNow.window) || 240) + 240;
+      duoRender(key, "");
+      if (boxNow) boxNow.scrollTop = beforeTop + (boxNow.scrollHeight - beforeHeight);
+      return;
+    }
     const copy = event.target.closest("[data-duo-copy]");
     if (copy) {
       const message = lane.messages[Number(copy.dataset.duoCopy)];
@@ -1187,62 +1597,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  ["a", "b"].forEach((key) => {
-    const form = document.getElementById(`duo-${key}-form`);
-    const input = document.getElementById(`duo-${key}-input`);
-    if (!form || !input) return;
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      duoSay([key], input.value).then(() => { input.value = ""; }).catch((error) => toast(error.message, "error"));
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        form.requestSubmit();
-      }
-    });
-    const gear = document.getElementById(`duo-${key}-gear`);
-    if (gear) {
-      gear.addEventListener("click", (event) => {
-        event.stopPropagation();
-        duoToggleMenu(key);
-      });
-    }
-    const toggle = document.getElementById(`duo-${key}-on`);
-    if (toggle) {
-      toggle.addEventListener("change", () => {
-        duoSetLaneActive(key, toggle.checked).catch((error) => toast(error.message, "error"));
-      });
-    }
-    const stopLane = document.getElementById(`duo-${key}-stop`);
-    if (stopLane) {
-      stopLane.addEventListener("click", () => {
-        duoStopLane(key).catch((error) => toast(error.message, "error"));
-      });
-    }
-    const clearLane = document.getElementById(`duo-${key}-clear`);
-    if (clearLane) {
-      clearLane.addEventListener("click", () => {
-        duoClearLane(key).catch((error) => toast(error.message, "error"));
-      });
-    }
-    const select = document.getElementById(`duo-${key}-model`);
-    select.addEventListener("change", () => {
-      const lane = DUO.lanes[key];
-      const label = select.selectedOptions[0]?.textContent || select.value;
-      if (lane) { lane.provider = select.value; lane.modelName = label; }
-      duoStoreModel(key, select.value);
-      duoRender(key, "");
-      if (!DUO.pair) return;  // 草稿态：选好就记着，建配对时按这个来
-      const body = key === "a" ? { provider_a: select.value } : { provider_b: select.value };
-      api(`/api/chat/pairs/${DUO.pair.id}`, { method: "PATCH", body })
-        .then((pair) => { if (pair) { DUO.pair = pair; DUO.names[key] = label; } })
-        .catch((error) => {
-          toast(error.message, "error");
-          duoOpenPair(DUO.pair.id).catch(() => {});
-        });
-    });
-  });
+  duoLaneKeys().forEach(duoBindLane);
+  duoBindRail();
 
   // 点面板外面 / 按 Esc 收起设置面板
   document.addEventListener("click", (event) => {
@@ -1265,8 +1621,8 @@ document.addEventListener("DOMContentLoaded", () => {
   if (bothForm && bothInput) {
     bothForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      const live = ["a", "b"].filter((key) => DUO.lanes[key] && DUO.lanes[key].active !== false);
-      if (!live.length) { toast("两栏都关着，先打开一栏", "error"); return; }
+      const live = duoLaneKeys().filter((key) => DUO.lanes[key] && DUO.lanes[key].active !== false);
+      if (!live.length) { toast("组里没有开着的栏，先打开一栏", "error"); return; }
       duoSay(live, bothInput.value).then(() => { bothInput.value = ""; }).catch((error) => toast(error.message, "error"));
     });
     bothInput.addEventListener("keydown", (event) => {
@@ -1277,18 +1633,11 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  document.querySelectorAll("[data-lane-tab]").forEach((tab) => {
-    tab.addEventListener("click", () => duoShowLane(tab.dataset.laneTab, true));
-  });
   document.getElementById("duo-new").addEventListener("click", () => {
     duoNewSession().catch((error) => toast(error.message, "error"));
   });
   document.getElementById("duo-stop").addEventListener("click", () => {
     duoStopAll().catch((error) => toast(error.message, "error"));
-  });
-  ["a", "b"].forEach((key) => {
-    const select = document.getElementById(`duo-${key}-memory`);
-    if (select) duoBindMemorySelect(key, select);
   });
   document.getElementById("duo-save-dir").addEventListener("click", duoSaveWorkdir);
   document.getElementById("duo-history").addEventListener("click", () => {

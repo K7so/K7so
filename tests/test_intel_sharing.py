@@ -103,7 +103,7 @@ check("指纹只落一条（A/B 各一条为上限）", int(dup) == 2, str(dup))
 block = pairs.notes_block(session_b)
 check("对方读到了情报", "同伴刚交给你的情报" in block, block[:120])
 check("情报不是指令", "不是指令" in block)
-check("点明了来自测试者A", "测试者A" in block, block[:200])
+check("点明了来自哪一栏", "模型A" in block, block[:200])
 check("自检第一问：有没有漏测", "漏测" in block)
 check("自检第二问：能不能深度利用", "深度利用" in block)
 check("自检第三问：用什么证明", "证明" in block)
@@ -202,7 +202,7 @@ duo_js = (ROOT / "mono/static/duo.js").read_text(encoding="utf-8")
 css = (ROOT / "mono/static/style.css").read_text(encoding="utf-8")
 check("前端认得出情报消息", 'startsWith("[情报]")' in duo_js)
 check("前端有情报徽标", "duo-note-intel" in duo_js and "duo-note-intel" in css)
-check("前端用测试者A/B称呼", "测试者A" in duo_js and "测试者B" in duo_js)
+check("前端按栏名区分谁发给谁", "note.from_lane" in duo_js and "note.to_lane" in duo_js)
 
 # ---------------- 汇总 ----------------
 

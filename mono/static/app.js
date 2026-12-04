@@ -359,6 +359,7 @@ $$(".nav-item").forEach((item) => item.addEventListener("click", () => navigate(
 document.addEventListener("click", (event) => {
   const target = event.target.closest("[data-goto]");
   if (target) navigate(target.dataset.goto);
+  if (event.target.closest("#chat-earlier")) expandChatWindow();
 });
 setInterval(() => {
   const now = new Date();
@@ -2280,6 +2281,18 @@ const CHAT_EMPTY = `
     <p class="chat-empty-foot">资产测绘 → 能力测试 → 逐条归档请求包与响应包。过程我来处理，只在需要你决策时给选项。</p>
   </div>`;
 
+// 同一条消息的 HTML 缓存：一条几万字的结论每来一步都要重排整页，
+// Markdown 每遍都重新解析是最贵的一步。内容没变就直接用上次的结果。
+const BUBBLE_CACHE = new WeakMap();
+
+function bubbleBody(message, text) {
+  const cached = BUBBLE_CACHE.get(message);
+  if (cached && cached.text === text) return cached.html;
+  const html = message.role === "user" ? esc(text) : mdLite(text);
+  if (!message.streaming) BUBBLE_CACHE.set(message, { text, html });
+  return html;
+}
+
 function chatBubble(message, index) {
   const cls = message.error ? "error" : "";
   const cursor = message.streaming ? " streaming" : "";
@@ -2291,7 +2304,7 @@ function chatBubble(message, index) {
   // 流式期间先按纯文本铺，写完再整体解析一次 Markdown。
   // 每来一段就重解析整篇，会让文字不停重排——那才是"一闪一闪"的来源。
   const plainLong = message.role !== "user" && message.streaming && text.length > STREAM_PLAIN_LIMIT;
-  const body = message.role === "user" ? esc(text) : message.streaming ? esc(text) : mdLite(text);
+  const body = message.streaming ? esc(text) : bubbleBody(message, text);
   const rendered = message.streaming ? ` data-rendered="${text.length}"` : "";
   // 自动继续发出去的那句和手打的一样是用户消息，只是标一个「自动」小签，
   // 回看时能分清哪些是你说的、哪些是平台按你的预设替你发的
@@ -2971,6 +2984,20 @@ function jumpToMessage(index) {
   markOutlineActive(index);
 }
 
+// 一次最多铺多少条：几千条消息全塞进 DOM，滚动、划词、输入都会拖到变形。
+// 更早的不删，折成顶上一条按钮，点一下多放这么多条出来。
+const CHAT_RENDER_MIN = 240;
+
+function expandChatWindow() {
+  const box = $("#chat-messages");
+  const beforeHeight = box ? box.scrollHeight : 0;
+  const beforeTop = box ? box.scrollTop : 0;
+  state.chatWindow = (Number(state.chatWindow) || CHAT_RENDER_MIN) + CHAT_RENDER_MIN;
+  renderChatMessages("");
+  // 往上长出来的一截要补进滚动位置，否则视线会被顶走
+  if (box) box.scrollTop = beforeTop + (box.scrollHeight - beforeHeight);
+}
+
 function renderChatMessages(anchor) {
   const box = $("#chat-messages");
   if (!box) return;
@@ -3009,7 +3036,15 @@ function renderChatMessages(anchor) {
       .filter((item) => item.role === "choice")
       .map((item) => String(item.question || "").trim())
   );
-  const parts = messages.map((message, index) => {
+  const windowSize = Math.max(CHAT_RENDER_MIN, Number(state.chatWindow) || CHAT_RENDER_MIN);
+  const firstShown = Math.max(0, messages.length - windowSize);
+  const shown = firstShown ? messages.slice(firstShown) : messages;
+  const earlier = firstShown
+    ? `<button class="chat-earlier" id="chat-earlier" type="button">更早的 ${firstShown} 条已折叠 · 点开</button>`
+    : "";
+  const parts = shown.map((message, offset) => {
+    // 下标要用原始位置：复制按钮、点列高亮都按它找消息
+    const index = offset + firstShown;
     // 工具过程只在后台跑，会话里只留对话、进展与需要用户拍板的卡片
     if (message.role === "tool") return "";
     if (message.role === "activity") return "";
@@ -3030,7 +3065,7 @@ function renderChatMessages(anchor) {
   // 手已经松了但文字还选着：重画前记下位置，画完把高亮放回同一段文字上，
   // 这样「继续刷新」和「选中不丢」能同时成立
   const keepSelection = chatHasSelection(box) ? captureChatSelection(box) : null;
-  box.innerHTML = parts + typing;
+  box.innerHTML = earlier + parts + typing;
   if (keepSelection) restoreChatSelection(box, keepSelection);
   // 滚动位置在这一帧里才落定，下一帧再算「当前看到哪一条」
   requestAnimationFrame(() => markOutlineActive());
@@ -3137,6 +3172,7 @@ async function openChatSession(sessionId) {
   clearChatSelection();
   state.chatSessionId = Number(sessionId);
   state.chatStopped = false;
+  state.chatWindow = CHAT_RENDER_MIN;
   const data = await api(`/api/chat/sessions/${sessionId}`);
   state.chatMessages = (data.messages || [])
     .filter((item) => item.role !== "tool")
@@ -3220,6 +3256,7 @@ async function newChatSession() {
   state.chatSessions.unshift({ id: data.id, title: data.title, created_at: data.created_at, updated_at: data.created_at, message_count: 0 });
   state.chatSessionId = data.id;
   state.chatMessages = [];
+  state.chatWindow = CHAT_RENDER_MIN;
   state.chatPinned = true;
   state.chatStopped = false;
   $("#chat-title").textContent = data.title || "新会话";
@@ -3242,6 +3279,28 @@ function trimTrailingBubble() {
   if (last && last.role === "assistant") {
     last.content = String(last.content || "").replace(/[\s:：,，、;；*]+$/, "");
   }
+}
+
+// 同一句进展的判断：去掉空白与句尾标点，大小写不敏感。
+// 模型把同一句话换个标点、多一个空格再说一遍时，字符串比较认不出来，看着就是重复输出。
+function progressKey(text) {
+  return String(text || "")
+    .replace(/[\s\u3000]+/g, "")
+    .replace(/[。．.,，、；;：:！!？?…\-—~·]+$/g, "")
+    .toLowerCase();
+}
+
+// 最近几条里有没有说过同样的话：不只看紧挨着的那一条。
+// 「A、B、A、B」这种交替重复，只比上一条永远抓不住。
+function recentProgressDup(list, text, window = 8) {
+  const key = progressKey(text);
+  if (!key) return false;
+  for (let i = list.length - 1; i >= 0 && i >= list.length - window; i -= 1) {
+    const item = list[i];
+    if (!item || item.role !== "progress") continue;
+    if (progressKey(item.content) === key) return true;
+  }
+  return false;
 }
 
 function handleChatEvent(event) {
@@ -3275,9 +3334,9 @@ function handleChatEvent(event) {
       const same = last && last.role === "progress" && String(last.content || "") === text;
       if (replacing) {
         messages[messages.length - 1] = { role: "progress", content: text, level };
-      } else if (!same) {
-        // 同一句紧挨着又来一遍：服务端已经按「一次任务只播一次」挡掉了，
-        // 这里再兜一层，双重连接 / 重连补发也不会变成两行一样的字
+      } else if (!same && !recentProgressDup(messages, text)) {
+        // 同一句又来一遍：服务端已经按「一次任务只播一次」挡掉了，这里再兜一层。
+        // 兜的是「隔了一条又回来」的那种：A、B、A、B 交替重复，只比上一条是抓不住的。
         messages.push({ role: "progress", content: text, level });
       }
     }

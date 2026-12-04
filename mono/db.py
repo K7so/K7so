@@ -87,6 +87,9 @@ CREATE TABLE IF NOT EXISTS findings (
     confidence TEXT DEFAULT 'medium',
     status TEXT NOT NULL DEFAULT 'open',
     dedupe_key TEXT NOT NULL,
+    -- 同组去重：哪个组的哪一栏先报的，重复的那条不再新建
+    pair_id INTEGER NOT NULL DEFAULT 0,
+    lane TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     UNIQUE(scan_id, dedupe_key)
 );
@@ -288,6 +291,21 @@ CREATE TABLE IF NOT EXISTS chat_pairs (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_pairs_user ON chat_pairs(username, id);
 
+-- 一个组里的每一栏（模型位）：A~F。以前只有 a/b 两栏，写死在 chat_pairs 里；
+-- 现在栏要能加到 6 个、归属不同组，统一放这张表。
+CREATE TABLE IF NOT EXISTS chat_lanes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pair_id INTEGER NOT NULL,
+    slot TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    session_id INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    memory_id INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_lanes_slot ON chat_lanes(pair_id, slot);
+
 -- 两个模型之间的对话：谁发给谁、说了什么、对方有没有看到
 CREATE TABLE IF NOT EXISTS chat_peer_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -310,13 +328,16 @@ CREATE TABLE IF NOT EXISTS chat_intel (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     pair_id INTEGER NOT NULL,
     from_lane TEXT NOT NULL DEFAULT 'a',
+    to_lane TEXT NOT NULL DEFAULT '',
     digest TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT '',
     value TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_intel_once ON chat_intel(pair_id, from_lane, digest);
+-- 同一条情报对「每个同伴」各去重一次：组里有三个模型时，B 和 C 都该收到，
+-- 但不能因为 B 收了就不给 C
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_intel_once ON chat_intel(pair_id, from_lane, to_lane, digest);
 
 -- 模型记忆空间：一个模型一份长期记忆（就是一个目录），互不串味。
 -- 两个模型各自测试时读自己的记忆，同一个平台可以并存多份。
@@ -401,10 +422,15 @@ def _migrate_findings(conn: sqlite3.Connection) -> None:
         ("capability", "TEXT DEFAULT ''"),
         # 复现步骤（JSON）：每条漏洞「怎么一步步打出来的」，含每步目的、看到了什么、推出什么
         ("steps", "TEXT DEFAULT ''"),
+        # 谁先报的：同一组里两个模型各测各的，同一条漏洞只留第一条，
+        # 后来的那条用 pair_id + lane 认出来，不再当成新发现重复输出
+        ("pair_id", "INTEGER NOT NULL DEFAULT 0"),
+        ("lane", "TEXT NOT NULL DEFAULT ''"),
     ):
         if name not in existing:
             conn.execute(f"ALTER TABLE findings ADD COLUMN {name} {ddl}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_url ON findings(url)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_findings_pair ON findings(pair_id)")
 
 
 def _migrate_connectors(conn: sqlite3.Connection) -> None:
@@ -441,6 +467,18 @@ def _migrate_chat_sessions(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_sessions_pair ON chat_sessions(pair_id)")
 
 
+def _migrate_chat_intel(conn: sqlite3.Connection) -> None:
+    """情报指纹从「一对只记一次」改成「对每个同伴各记一次」。"""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(chat_intel)").fetchall()}
+    if "to_lane" not in existing:
+        conn.execute("ALTER TABLE chat_intel ADD COLUMN to_lane TEXT NOT NULL DEFAULT ''")
+    conn.execute("DROP INDEX IF EXISTS idx_chat_intel_once")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_intel_once"
+        " ON chat_intel(pair_id, from_lane, to_lane, digest)"
+    )
+
+
 def _migrate_chat_pairs(conn: sqlite3.Connection) -> None:
     """配对表要知道每一栏用哪份记忆空间。
 
@@ -453,9 +491,39 @@ def _migrate_chat_pairs(conn: sqlite3.Connection) -> None:
         # 这一栏参不参与：关掉一栏就只剩单模型干活，另一栏既不接话也不被唤醒
         ("active_a", "INTEGER NOT NULL DEFAULT 1"),
         ("active_b", "INTEGER NOT NULL DEFAULT 1"),
+        # 这一对属于哪个组：P / L / M。只有同组才会互相交代，不同组各干各的
+        ("group_key", "TEXT NOT NULL DEFAULT 'P'"),
     ):
         if name not in existing:
             conn.execute(f"ALTER TABLE chat_pairs ADD COLUMN {name} {ddl}")
+
+    # 互相唤醒改成不限次：老库里的 4 次上限会让协同说到一半就断线，
+    # 升级后统一拨到 -1（负数 = 不限次，正数仍按次数算）
+    conn.execute("UPDATE chat_pairs SET peer_budget=-1 WHERE peer_budget>=0")
+
+    # 老库的两栏补进 chat_lanes：之后所有读写都走这张表，旧字段只做镜像
+    ts = now_iso()
+    rows = conn.execute(
+        "SELECT id, session_a, session_b, model_a, model_b, memory_a, memory_b,"
+        " active_a, active_b FROM chat_pairs"
+    ).fetchall()
+    for row in rows:
+        for slot, sid, model, memory, active in (
+            ("a", row["session_a"], row["model_a"], row["memory_a"], row["active_a"]),
+            ("b", row["session_b"], row["model_b"], row["memory_b"], row["active_b"]),
+        ):
+            if not int(sid or 0):
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO chat_lanes"
+                " (pair_id, slot, label, provider, session_id, active, memory_id, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    int(row["id"]), slot, f"模型{slot.upper()}", str(model or ""),
+                    int(sid), 1 if int(active if active is not None else 1) else 0,
+                    int(memory or 0), ts,
+                ),
+            )
 
 
 def _initial_admin_password() -> str:
@@ -501,6 +569,7 @@ def init_db() -> None:
         _migrate_chat_messages(conn)
         _migrate_chat_sessions(conn)
         _migrate_chat_pairs(conn)
+        _migrate_chat_intel(conn)
 
         user_count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
         if user_count == 0:

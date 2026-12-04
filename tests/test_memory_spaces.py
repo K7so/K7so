@@ -210,7 +210,7 @@ check("记忆下拉紧跟在栏头下面一行", html.index('id="duo-a-model"') 
 check("记忆卡片有样式", ".memory-grid" in css and ".memory-card" in css)
 check("记忆下拉有样式", ".duo-memory" in css)
 check("前端能拉记忆列表", "function duoFillMemories(" in js and "/api/memory/spaces" in js)
-check("切换记忆会写回配对", "memory_a: value" in js and "memory_b: value" in js)
+check("切换记忆会写回配对", "const body = { memory: value }" in js and "/lanes/${key}`, { method: \"PATCH\", body }" in js)
 check("建配对时带上记忆", "memory_a: Number(" in js and "memory_b: Number(" in js)
 check("记忆页有增删改", "function loadMemory(" in appjs and "/api/memory/spaces" in appjs)
 

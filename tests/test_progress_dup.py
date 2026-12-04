@@ -148,13 +148,21 @@ async def test_cross_round_dedupe() -> None:
     check("第二轮记成重复", int(stats2.get("repeat_lines") or 0) >= 1, str(stats2))
     check("第二轮没有新话", int(stats2.get("new_lines") or 0) == 0, str(stats2))
 
-    # 不传共享集合时还是各轮各算（老行为，供对照）
+    # 不传共享集合也不再重播：进程里按会话记着最近三分钟说过的话，
+    # 换一轮、换一次手动发送都算「刚说过」
     sid2 = new_session("不共享")
     use(FakeLLM())
     await drain(agent.run_agent(sid2, "admin"))
     use(FakeLLM())
     await drain(agent.run_agent(sid2, "admin"))
-    check("不共享集合时会重播（对照组）", progress_rows(sid2) == 2, f"{progress_rows(sid2)} 条")
+    check("跨轮同句也不再重播", progress_rows(sid2) == 1, f"{progress_rows(sid2)} 条")
+
+    # 但窗口只压三分钟：过期的旧账清掉之后，同样的说法该重新上屏
+    agent._PROGRESS_RECENT[int(sid2)] = __import__("collections").deque([("已盘点平台现状", -9999.0)])
+    agent._PROGRESS_STAMP[int(sid2)] = -9999.0
+    use(FakeLLM())
+    await drain(agent.run_agent(sid2, "admin"))
+    check("过了窗口期照常播报", progress_rows(sid2) == 2, f"{progress_rows(sid2)} 条")
 
 
 async def test_auto_loop_stops_on_repeat() -> None:
@@ -191,7 +199,7 @@ def test_collapse_progress() -> None:
         {"role": "progress", "content": LINE, "level": "highlight"},
     ]
     out2 = chat_api._collapse_progress([dict(item) for item in keep])
-    check("中间隔了别的话就不合并", len(out2) == 3, f"{len(out2)} 条")
+    check("中间隔了一句也认得出是同一句", len(out2) == 2, f"{len(out2)} 条")
 
 
 def test_frontend_guard() -> None:
@@ -199,6 +207,13 @@ def test_frontend_guard() -> None:
     duo = (ROOT / "mono/static/duo.js").read_text(encoding="utf-8")
     check("单会话页有相邻去重", 'const same = last && last.role === "progress"' in js)
     check("双栏页有相邻去重", 'const same = last && last.role === "progress"' in duo)
+    # 「A、B、A、B」交替重复：只比上一条永远抓不住，两边都改成最近 8 条里找
+    check("单会话页按窗口去重", "function recentProgressDup(" in js and "recentProgressDup(messages, text)" in js)
+    check("双栏页按窗口去重", "recentProgressDup(messages, text)" in duo)
+    # 长会话不把上千条一次性铺进 DOM
+    check("单会话页有渲染窗口", "CHAT_RENDER_MIN" in js and "chat-earlier" in js)
+    check("双栏页也有渲染窗口", "data-duo-earlier" in duo and "lane.window" in duo)
+    check("气泡 HTML 有缓存", "BUBBLE_CACHE" in js and "bubbleBody(message, text)" in js)
 
 
 async def main() -> int:

@@ -1416,9 +1416,15 @@ async def test_progress_on_later_turns() -> None:
     """第二轮、第三轮同样要有结论播报，不能只在第一次对话里有。"""
     sid = new_session("turns")
     first = await run([tool_call("platform_overview"), reply("第一轮结束。")], sid)
-    second = await run([tool_call("platform_overview"), reply("第二轮结束。")], sid)
+    second = await run([tool_call("list_assets"), reply("第二轮结束。")], sid)
     check("第一轮有进度", any("已盘点平台现状" in str(e.get("content")) for e in find(first, "progress")))
-    check("第二轮同样有进度", any("已盘点平台现状" in str(e.get("content")) for e in find(second, "progress")))
+    check("第二轮同样有进度", any("已核对资产台账" in str(e.get("content")) for e in find(second, "progress")))
+    # 刚刚才说过的那一句不再上屏：同一步反复跑、同一句换个轮次又说，都只留一条
+    third = await run([tool_call("platform_overview"), reply("第三轮：又看了一眼。")], sid)
+    check(
+        "三分钟内原句不重播",
+        not any("已盘点平台现状" in str(e.get("content")) for e in find(third, "progress")),
+    )
     tracer = find(second, "_llm_messages")
     joined = json.dumps(tracer[0].get("data") if tracer else [], ensure_ascii=False)
     check("后续轮次提示词里重申播报要求", "播报要求不变" in joined, joined[:160])

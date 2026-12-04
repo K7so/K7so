@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>K7so // Agent 自动化渗透测试平台</title>
-<link rel="stylesheet" href="/static/style.css?v=20261203g">
+<link rel="stylesheet" href="/static/style.css?v=20261203h">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
       <span>仅限已授权资产的渗透测试</span>
     </div>
   </div>
-  <div class="login-meta">K7so v3.7.11 · AUTHORIZED USE ONLY</div>
+  <div class="login-meta">K7so v3.7.12 · AUTHORIZED USE ONLY</div>
 </div>
 
 <div id="disclaimer-screen" class="login-screen hidden">
@@ -144,7 +144,7 @@
           <div class="duo-bar-left">
             <button class="btn ghost small" id="duo-history" type="button">历史记录</button>
             <span class="duo-title" id="duo-title">双模型协同</span>
-            <span class="duo-budget hidden" id="duo-budget" title="两个模型互相叫醒的次数，用完只记账不再打断对方"></span>
+            <span class="duo-budget hidden" id="duo-budget" title="情报与交接会一直送，不按次数掐断"></span>
           </div>
           <div class="duo-bar-right">
             <label class="duo-dir" title="两个模型共用这个目录：一个写文件，另一个读得到">
@@ -157,28 +157,19 @@
           </div>
         </header>
         <div class="duo-body" id="duo-body">
-          <!-- 左边是测试者列表：一次只看一个人干活，点谁切谁 -->
-          <nav class="duo-rail" id="duo-rail" aria-label="测试者">
-            <button class="duo-tab active" type="button" data-lane-tab="a" id="duo-a-tab" aria-selected="true" title="看 A 的工作过程">
-              <span class="duo-tab-top"><span class="duo-tab-name">测试者A</span><span class="duo-tab-dot"></span></span>
-              <span class="duo-tab-model" id="duo-a-tabmodel">未选模型</span>
-              <span class="duo-tab-state" id="duo-a-tabstate">待开工</span>
-            </button>
-            <button class="duo-tab" type="button" data-lane-tab="b" id="duo-b-tab" aria-selected="false" title="看 B 的工作过程">
-              <span class="duo-tab-top"><span class="duo-tab-name">测试者B</span><span class="duo-tab-dot"></span></span>
-              <span class="duo-tab-model" id="duo-b-tabmodel">未选模型</span>
-              <span class="duo-tab-state" id="duo-b-tabstate">待开工</span>
-            </button>
-            <p class="duo-rail-hint">点谁看谁，右边是两边交代的记录</p>
+          <!-- 左边按组列模型：同组才互相交代，一次只看一个人干活，点谁切谁 -->
+          <nav class="duo-rail" id="duo-rail" aria-label="模型与分组">
+            <p class="duo-rail-hint">按组排：同组才会互相交代</p>
           </nav>
 
           <!-- 一个页面只摆一个会话：A、B 同住这个舞台，切换时只留一个 -->
           <div class="duo-stage" id="duo-stage">
           <section class="duo-lane active" data-lane="a">
             <div class="duo-lane-head">
-              <select class="input duo-model" id="duo-a-model" aria-label="测试者A 的模型"></select>
+              <button class="duo-lane-name" id="duo-a-name" type="button" title="点一下改这一栏的名字">模型A</button>
+              <select class="input duo-model" id="duo-a-model" aria-label="模型A 的模型"></select>
               <span class="duo-state" id="duo-a-state">选模型</span>
-              <button class="duo-gear" id="duo-a-gear" type="button" aria-label="测试者A 的设置" aria-expanded="false" title="这一栏的设置：开关 / 记忆 / 停止 / 清空"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+              <button class="duo-gear" id="duo-a-gear" type="button" aria-label="模型A 的设置" aria-expanded="false" title="这一栏的设置：开关 / 记忆 / 停止 / 清空"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
               <div class="duo-lane-menu hidden" id="duo-a-menu">
                 <div class="duo-menu-row">
                   <span>参与协同</span>
@@ -188,12 +179,25 @@
                   </label>
                 </div>
                 <div class="duo-menu-row col">
+                  <span>这一栏的名字</span>
+                  <input class="input duo-label-input" id="duo-a-label" maxlength="20" placeholder="模型A">
+                </div>
+                <div class="duo-menu-row col">
+                  <span>所在组（同组才对话）</span>
+                  <select class="input duo-group" id="duo-a-group" aria-label="模型A 所在组">
+                    <option value="P">P 组</option>
+                    <option value="L">L 组</option>
+                    <option value="M">M 组</option>
+                  </select>
+                </div>
+                <div class="duo-menu-row col">
                   <span>模型记忆</span>
-                  <select class="input duo-memory" id="duo-a-memory" aria-label="测试者A 的记忆" title="这一栏用哪份模型记忆"></select>
+                  <select class="input duo-memory" id="duo-a-memory" aria-label="模型A 的记忆" title="这一栏用哪份模型记忆"></select>
                 </div>
                 <div class="duo-menu-actions">
                   <button class="btn ghost small duo-stop-lane hidden" id="duo-a-stop" type="button" title="只停这一栏，另一栏继续">停这一栏</button>
                   <button class="btn ghost small" id="duo-a-clear" type="button" title="清空这一栏的对话记录，会话本身保留">清空对话</button>
+                  <button class="btn ghost small danger-text" id="duo-a-leave" type="button" title="把这个模型移出当前组：它的对话一起删掉">移出这一组</button>
                 </div>
               </div>
             </div>
@@ -201,16 +205,17 @@
               <div class="chat-messages" id="duo-a-messages"></div>
             </div>
             <form class="duo-composer" id="duo-a-form" data-lane="a">
-              <textarea rows="2" id="duo-a-input" placeholder="只交代测试者A，例如：你负责跑接口清单"></textarea>
+              <textarea rows="2" id="duo-a-input" placeholder="只交代模型A，例如：你负责跑接口清单"></textarea>
               <button class="btn primary small" type="submit">发送</button>
             </form>
           </section>
 
           <section class="duo-lane" data-lane="b">
             <div class="duo-lane-head">
-              <select class="input duo-model" id="duo-b-model" aria-label="测试者B 的模型"></select>
+              <button class="duo-lane-name" id="duo-b-name" type="button" title="点一下改这一栏的名字">模型B</button>
+              <select class="input duo-model" id="duo-b-model" aria-label="模型B 的模型"></select>
               <span class="duo-state" id="duo-b-state">选模型</span>
-              <button class="duo-gear" id="duo-b-gear" type="button" aria-label="测试者B 的设置" aria-expanded="false" title="这一栏的设置：开关 / 记忆 / 停止 / 清空"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+              <button class="duo-gear" id="duo-b-gear" type="button" aria-label="模型B 的设置" aria-expanded="false" title="这一栏的设置：开关 / 记忆 / 停止 / 清空"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
               <div class="duo-lane-menu hidden" id="duo-b-menu">
                 <div class="duo-menu-row">
                   <span>参与协同</span>
@@ -220,12 +225,25 @@
                   </label>
                 </div>
                 <div class="duo-menu-row col">
+                  <span>这一栏的名字</span>
+                  <input class="input duo-label-input" id="duo-b-label" maxlength="20" placeholder="模型B">
+                </div>
+                <div class="duo-menu-row col">
+                  <span>所在组（同组才对话）</span>
+                  <select class="input duo-group" id="duo-b-group" aria-label="模型B 所在组">
+                    <option value="P">P 组</option>
+                    <option value="L">L 组</option>
+                    <option value="M">M 组</option>
+                  </select>
+                </div>
+                <div class="duo-menu-row col">
                   <span>模型记忆</span>
-                  <select class="input duo-memory" id="duo-b-memory" aria-label="测试者B 的记忆" title="这一栏用哪份模型记忆"></select>
+                  <select class="input duo-memory" id="duo-b-memory" aria-label="模型B 的记忆" title="这一栏用哪份模型记忆"></select>
                 </div>
                 <div class="duo-menu-actions">
                   <button class="btn ghost small duo-stop-lane hidden" id="duo-b-stop" type="button" title="只停这一栏，另一栏继续">停这一栏</button>
                   <button class="btn ghost small" id="duo-b-clear" type="button" title="清空这一栏的对话记录，会话本身保留">清空对话</button>
+                  <button class="btn ghost small danger-text" id="duo-b-leave" type="button" title="把这个模型移出当前组：它的对话一起删掉">移出这一组</button>
                 </div>
               </div>
             </div>
@@ -233,7 +251,7 @@
               <div class="chat-messages" id="duo-b-messages"></div>
             </div>
             <form class="duo-composer" id="duo-b-form" data-lane="b">
-              <textarea rows="2" id="duo-b-input" placeholder="只交代测试者B，例如：你盯配置和权限"></textarea>
+              <textarea rows="2" id="duo-b-input" placeholder="只交代模型B，例如：你盯配置和权限"></textarea>
               <button class="btn primary small" type="submit">发送</button>
             </form>
           </section>
@@ -248,11 +266,11 @@
             </div>
             <div class="duo-files" id="duo-files"></div>
             <div class="duo-peer-list" id="duo-peer-list">
-              <p class="duo-peer-empty">两个模型互相交代的事会出现在这里：谁让谁去做什么、对方接没接。</p>
+              <p class="duo-peer-empty">同一组的模型互相交代的事会出现在这里：谁把什么告诉了谁、对方接没接。</p>
             </div>
             <form class="duo-peer-composer" id="duo-both-form">
-              <textarea rows="1" id="duo-both-input" placeholder="同一件事同时交给两边，例如：把 shop.example.com 的接口越权过一遍"></textarea>
-              <button class="btn primary small" type="submit">同时下发</button>
+              <textarea rows="1" id="duo-both-input" placeholder="同一件事交给组里所有模型，例如：把 shop.example.com 的接口越权过一遍"></textarea>
+              <button class="btn primary small" type="submit">全组下发</button>
             </form>
           </aside>
         </div>
@@ -641,7 +659,7 @@
 
 <div id="modal-root"></div>
 <div id="toast" class="toast"></div>
-<script src="/static/app.js?v=20261203g"></script>
-<script src="/static/duo.js?v=20261203g"></script>
+<script src="/static/app.js?v=20261203h"></script>
+<script src="/static/duo.js?v=20261203h"></script>
 </body>
 </html>

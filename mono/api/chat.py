@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
@@ -28,6 +29,7 @@ from ..engine.agent import (
     forget_session_findings,
     get_action,
     pending_actions,
+    peer_depth,
     pending_choices,
     progress_level,
     CONFIRM_LABELS,
@@ -434,6 +436,14 @@ def _progress_item_level(item: dict) -> str:
     return progress_level(content)
 
 
+_PROGRESS_NOISE = re.compile(r"[\s\u3000]+")
+
+
+def _progress_same_key(text: str) -> str:
+    """回放时判「同一句」用：和实时那套一致，空白与句尾标点不算差别。"""
+    return _PROGRESS_NOISE.sub("", str(text or "")).strip("。．.,，、；;：:！!？?…-—~·").lower()
+
+
 def _collapse_progress(messages: list[dict]) -> list[dict]:
     """回放与实时完全一致：每一步的进展都留下。
 
@@ -442,6 +452,8 @@ def _collapse_progress(messages: list[dict]) -> list[dict]:
     旧版本留下的 role='tool' 痕迹不再展示。
     """
     out: list[dict] = []
+    # 最近说过的几句：重复播报未必挨着（A、B、A、B 交替），只比上一条会漏
+    recent: list[str] = []
     for item in messages:
         role = item.get("role")
         if role == "tool":
@@ -454,15 +466,22 @@ def _collapse_progress(messages: list[dict]) -> list[dict]:
             prev_is_progress = bool(prev) and prev.get("role") == "progress"
             # 旧版本在跨轮重复播报时会把同一句连着存好几遍：回放只留一条，
             # 不然打开历史记录还是四条一模一样的「关键发现」
+            key = _progress_same_key(content)
             if prev_is_progress and str(prev.get("content") or "") == content:
+                continue
+            if key and key in recent:
                 continue
             # 只有一种合并：「正在读取记忆」等它读完后，被紧跟的那条结果顶掉。
             # 反过来（结果已经出来、又来了条 loading）不能顶——那会把上一条真进展吃掉，
             # 回放就比实时少了几行，用户看到的就是「刷新之后过程不见了」。
             if prev_is_progress and prev.get("level") == "loading" and level != "loading":
                 out[-1] = item
-                continue
-            out.append(item)
+            else:
+                out.append(item)
+            if key:
+                recent.append(key)
+                if len(recent) > 12:
+                    recent.pop(0)
             continue
         out.append(item)
     return out
@@ -705,7 +724,9 @@ def has_user_task(session_id: int) -> bool:
     return bool(row and row["c"])
 
 
-async def _auto_loop(session_id: int, username: str, provider: str, max_rounds: int = 0):
+async def _auto_loop(
+    session_id: int, username: str, provider: str, max_rounds: int = 0, peer_depth: int = 0
+):
     """一条用户消息进来后可能连着跑很多轮——这就是「自动继续」。
 
     每轮结束按顺序判断：开关还开着吗、用户停过吗、有没有等他拍板的事、
@@ -760,6 +781,7 @@ async def _auto_loop(session_id: int, username: str, provider: str, max_rounds: 
                 resume_note=note,
                 stats=stats,
                 seen_lines=chain_seen,
+                peer_depth=peer_depth,
             ):
                 kind = event.get("type")
                 if kind in ("cancelled", "stopped"):
@@ -1042,6 +1064,10 @@ class PairIn(BaseModel):
     provider_a: str = ""
     provider_b: str = ""
     workdir: str = ""
+    # 这一对属于哪个组：P / L / M。只有同组才互相交代
+    group_key: str = "P"
+    label_a: str = ""
+    label_b: str = ""
     # 每一栏用哪份记忆：0 / 留空 = 默认记忆
     memory_a: int = 0
     memory_b: int = 0
@@ -1071,14 +1097,59 @@ def _pair_of(pair_id: int, username: str) -> dict:
 
 
 def _lane_sessions(pair: dict) -> dict[str, int]:
-    return {"a": int(pair["session_a"]), "b": int(pair["session_b"])}
+    """这个组里所有栏的会话：以前写死 a/b，现在按 chat_lanes 来，A~F 都能跑。"""
+    return pairs.lane_sessions(pair)
+
+
+# 一对模型之间每分钟最多叫醒几次：超了就只把消息记账，不再互相叫。
+# 有了「只叫一跳」这一条其实很难撞上，它是防止别的路径再绕回来的保险。
+WAKE_PER_MINUTE = 6
+# 互相叫醒最多传几跳：A 叫 B、B 叫 A 都是正常协同（双向都要能读能发），
+# 但一条链不能无限接力——到第三跳就只记账不叫人，靠下一轮开工自己读。
+PEER_WAKE_MAX_DEPTH = 3
+_WAKE_LOG: dict[int, list[float]] = {}
+
+
+def _may_wake(depth: int, is_intel: bool) -> bool:
+    """这一跳还允许叫醒对方吗。
+
+    - 用户起的（depth=0）：进展和情报都叫，两边都能开工；
+    - 被叫醒的那一轮（depth>=1）：只有**情报**（token / key / 账号这类硬东西）才继续叫，
+      普通进展只入库。这样双向都能读能发，又不会「收到」「好的」来回客套到天亮；
+    - 到 PEER_WAKE_MAX_DEPTH 就停，剩下的留给下一轮开工时自己读。
+    """
+    if depth >= PEER_WAKE_MAX_DEPTH:
+        return False
+    if depth >= 1 and not is_intel:
+        return False
+    return True
+
+
+def _wake_allowed(pair_id: int) -> bool:
+    now = time.monotonic()
+    bucket = [stamp for stamp in _WAKE_LOG.get(int(pair_id), []) if now - stamp < 60.0]
+    if len(bucket) >= WAKE_PER_MINUTE:
+        _WAKE_LOG[int(pair_id)] = bucket
+        return False
+    bucket.append(now)
+    _WAKE_LOG[int(pair_id)] = bucket
+    return True
 
 
 def _wake_peer(session_id: int, username: str, text: str) -> bool:
-    """同伴空闲时叫它起来处理一条协同消息（只跑一轮，不接龙）。"""
+    """同伴空闲时叫它起来处理一条协同消息（只跑一轮）。
+
+    双向都通：A 能叫 B，B 也能叫 A，谁都不是只当收件箱。
+    防死循环靠三道闸而不是只让一个方向说话：同一句一分钟内只记一条、
+    一对模型每分钟最多叫 6 次、叫醒最多传三跳（被叫醒的那一轮只有硬情报才继续往下叫）。
+    """
     if _LOOP is None or _LOOP.is_closed():
         return False
     if agent_running(int(session_id)):
+        return False
+    # 双向都能叫：被叫醒的那一轮只有硬情报才继续叫下一个人（见 _may_wake）
+    is_intel = "【同伴情报" in str(text or "") or str(text or "").startswith("[情报]")
+    if not _may_wake(peer_depth(), is_intel):
         return False
     # 这一栏自己还没收到过用户任务：叫醒它也不该让它开工，消息已经记账了，等用户来安排
     if not has_user_task(int(session_id)):
@@ -1090,11 +1161,19 @@ def _wake_peer(session_id: int, username: str, text: str) -> bool:
     pair = pairs.pair_for_session(int(session_id))
     provider = pairs.lane_model(pair, pairs.lane_of_session(int(session_id)))
 
+    pair_id = int((pair or {}).get("id") or 0)
+    if pair_id and not _wake_allowed(pair_id):
+        return False
+    depth = peer_depth() + 1
+
     def start() -> None:
         if agent_running(int(session_id)):
             return
         try:
-            start_run(int(session_id), _auto_loop(int(session_id), username, provider, max_rounds=1))
+            start_run(
+                int(session_id),
+                _auto_loop(int(session_id), username, provider, max_rounds=1, peer_depth=depth),
+            )
         except Exception:  # 起不来就只留消息，别把发消息这一步也搞挂
             pass
 
@@ -1107,21 +1186,29 @@ set_peer_wake_hook(_wake_peer)
 
 @router.post("/pairs")
 async def create_pair(payload: PairIn, user=Depends(get_current_user)):
-    """建一对协同会话：左右各一个模型，共用一个工作目录。"""
+    """建一个组：组里至少一个模型，B 可以留空（单独一组、不对话）。
+
+    组里能放几个模型？建好之后用 POST /pairs/{id}/lanes 一个个加，最多 A~F 六个位。
+    """
     global _LOOP
     _LOOP = asyncio.get_running_loop()
     username = user.get("u", "")
     a = (payload.provider_a or "").strip()
     b = (payload.provider_b or "").strip()
-    if not a or not b:
-        raise HTTPException(status_code=400, detail="左右两侧都要选一个模型")
+    if not a and b:
+        a, b = b, ""
+    if not a:
+        raise HTTPException(status_code=400, detail="至少要给这一组选一个模型")
     ready = {str(item.get("key") or "") for item in ready_providers()}
-    lacking = [key for key in (a, b) if key not in ready]
+    lacking = [key for key in (a, b) if key and key not in ready]
     if lacking:
         raise HTTPException(
             status_code=400,
             detail=f"模型还没配好：{'、'.join(lacking)}；先到「API 中心」填密钥并点一次测试",
         )
+    group_key = str(payload.group_key or "P").strip().upper()
+    if group_key not in pairs.GROUP_KEYS:
+        raise HTTPException(status_code=400, detail="组只能是 P / L / M")
     workdir = (payload.workdir or "").strip()
     if workdir:
         from pathlib import Path
@@ -1130,7 +1217,7 @@ async def create_pair(payload: PairIn, user=Depends(get_current_user)):
             Path(workdir).expanduser().mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise HTTPException(status_code=400, detail=f"工作目录不可用：{exc}") from exc
-    title = payload.title.strip()[:40] or "双模型协同"
+    title = payload.title.strip()[:40] or f"{group_key} 组协同"
     memory_a = max(0, int(payload.memory_a or 0))
     memory_b = max(0, int(payload.memory_b or 0))
     for value in (memory_a, memory_b):
@@ -1139,14 +1226,13 @@ async def create_pair(payload: PairIn, user=Depends(get_current_user)):
     pair = pairs.create_pair(
         username, title, a, b, workdir, memory_a, memory_b,
         active_a=bool(payload.active_a), active_b=bool(payload.active_b),
+        group_key=group_key, label_a=payload.label_a, label_b=payload.label_b,
     )
     pairs.reset_budget(int(pair["id"]), pairs.DEFAULT_PEER_BUDGET)
     audit(
         username,
         "pair_create",
-        f"建立双模型协同：{a} + {b}（目录 {workdir or '默认'}；"
-        f"记忆 {(memory_spaces.get_space(memory_a, username) or {}).get('name', '默认记忆')}"
-        f" / {(memory_spaces.get_space(memory_b, username) or {}).get('name', '默认记忆')}）",
+        f"建立 {group_key} 组：{a}" + (f" + {b}" if b else "") + f"（目录 {workdir or '默认'}）",
     )
     return pairs.get_pair(int(pair["id"])) or pair
 
@@ -1162,15 +1248,39 @@ async def get_pair_detail(pair_id: int, user=Depends(get_current_user)):
     username = user.get("u", "")
     pair = _pair_of(pair_id, username)
     lanes: dict[str, Any] = {}
-    for lane, session_id in _lane_sessions(pair).items():
-        lanes[lane] = await get_session(session_id, {"u": username})
-        lanes[lane]["provider"] = pair.get("model_a") if lane == "a" else pair.get("model_b")
+    lane_list: list[dict[str, Any]] = []
+    for item in pairs.lanes(pair):
+        slot = item["slot"]
+        detail = await get_session(int(item["session_id"]), {"u": username})
+        detail["provider"] = item["provider"]
+        detail["slot"] = slot
+        detail["label"] = pairs.lane_label(pair, slot)
+        detail["model_name"] = _model_label(item["provider"])
+        detail["active"] = bool(int(item["active"] if item["active"] is not None else 1))
+        detail["memory"] = int(item["memory_id"] or 0)
+        lanes[slot] = detail
+        lane_list.append({
+            "slot": slot,
+            "label": detail["label"],
+            "provider": item["provider"],
+            "model_name": detail["model_name"],
+            "session_id": int(item["session_id"]),
+            "active": detail["active"],
+            "memory": detail["memory"],
+            "memory_name": _memory_label(item["memory_id"], username),
+        })
     return {
         "pair": pair,
+        "group": str(pair.get("group_key") or "P").upper(),
         "lanes": lanes,
+        "lane_list": lane_list,
         "names": {
-            "a": _model_label(pair.get("model_a")),
-            "b": _model_label(pair.get("model_b")),
+            "a": pairs.lane_label(pair, "a"),
+            "b": pairs.lane_label(pair, "b"),
+        },
+        "models": {
+            "a": _model_label(pairs.lane_model(pair, "a")),
+            "b": _model_label(pairs.lane_model(pair, "b")),
         },
         "notes": pairs.notes(int(pair["id"]), 0, 500),
         "budget": int(pair.get("peer_budget") or 0),
@@ -1184,6 +1294,183 @@ async def get_pair_detail(pair_id: int, user=Depends(get_current_user)):
             },
         },
     }
+
+
+class LaneIn(BaseModel):
+    provider: str = ""
+    label: str = ""
+    memory: int = 0
+    active: bool = True
+    slot: str = ""
+
+
+class LanePatchIn(BaseModel):
+    label: str | None = None
+    provider: str | None = None
+    memory: int | None = None
+    active: bool | None = None
+    # 换组：P / L / M。换了就把这一栏（连同聊天记录）搬到那个组去
+    group: str | None = None
+
+
+def _lane_ready(provider: str) -> None:
+    ready = {str(item.get("key") or "") for item in ready_providers()}
+    if provider and provider not in ready:
+        raise HTTPException(
+            status_code=400,
+            detail=f"模型还没配好：{provider}；先到「API 中心」填密钥并点一次测试",
+        )
+
+
+@router.get("/groups")
+async def list_groups(user=Depends(get_current_user)):
+    """左轨要的三组概览：每组有哪些模型、在不在跑。
+
+    一个组最多一个 pair：组里第一个模型进来时建组，后面加进来的都挂在同一个 pair 上，
+    所以组内消息天然只在这几个模型之间流转。
+    """
+    username = user.get("u", "")
+    existing: dict[str, dict] = {}
+    for pair in pairs.list_pairs(username, 100):
+        key = str(pair.get("group_key") or "P").upper()
+        existing.setdefault(key, pair)
+    out = []
+    for key in pairs.GROUP_KEYS:
+        pair = existing.get(key)
+        lanes = []
+        if pair:
+            for item in pairs.lanes(pair):
+                lanes.append({
+                    "slot": item["slot"],
+                    "label": pairs.lane_label(pair, item["slot"]),
+                    "provider": item["provider"],
+                    "model_name": _model_label(item["provider"]),
+                    "session_id": int(item["session_id"]),
+                    "active": bool(int(item["active"] if item["active"] is not None else 1)),
+                    "memory": int(item["memory_id"] or 0),
+                    "running": agent_running(int(item["session_id"])),
+                })
+        out.append({
+            "key": key,
+            "pair_id": int(pair["id"]) if pair else 0,
+            "title": str((pair or {}).get("title") or ""),
+            "workdir": str((pair or {}).get("workdir") or ""),
+            "lanes": lanes,
+        })
+    return out
+
+
+@router.post("/pairs/{pair_id}/lanes")
+async def add_pair_lane(pair_id: int, payload: LaneIn, user=Depends(get_current_user)):
+    """往这个组里加一个模型：同一个组才能互相交代。"""
+    username = user.get("u", "")
+    pair = _pair_of(pair_id, username)
+    provider = (payload.provider or "").strip()
+    if not provider:
+        raise HTTPException(status_code=400, detail="先选一个模型")
+    _lane_ready(provider)
+    memory_id = max(0, int(payload.memory or 0))
+    if memory_id and not memory_spaces.get_space(memory_id, username):
+        raise HTTPException(status_code=400, detail=f"记忆空间不存在：{memory_id}")
+    try:
+        item = pairs.add_lane(
+            int(pair["id"]), provider,
+            label=payload.label, memory_id=memory_id, active=bool(payload.active), slot=payload.slot,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audit(
+        username, "pair_lane_add",
+        f"{str(pair.get('group_key') or 'P').upper()} 组加入 {pairs.lane_label(pair, item['slot'])}"
+        f"（{_model_label(provider)}）",
+    )
+    fresh = pairs.get_pair(int(pair["id"])) or pair
+    return {"ok": True, "lane": item, "pair": fresh, "lanes": pairs.lanes(fresh)}
+
+
+@router.patch("/pairs/{pair_id}/lanes/{slot}")
+async def patch_pair_lane(
+    pair_id: int, slot: str, payload: LanePatchIn, user=Depends(get_current_user)
+):
+    """改这一栏：名字、模型、记忆、开关，或者换到别的组。"""
+    username = user.get("u", "")
+    pair = _pair_of(pair_id, username)
+    item = pairs.lane(pair, slot)
+    if not item:
+        raise HTTPException(status_code=404, detail="这一栏不存在")
+    provider = payload.provider.strip() if payload.provider is not None else None
+    if provider:
+        _lane_ready(provider)
+    memory = payload.memory
+    if memory is not None and int(memory) and not memory_spaces.get_space(int(memory), username):
+        raise HTTPException(status_code=400, detail=f"记忆空间不存在：{memory}")
+    updated = pairs.set_lane(
+        int(pair["id"]), item["slot"],
+        label=payload.label, provider=provider, memory=memory, active=payload.active,
+    )
+    moved = None
+    target_pair_id = 0
+    if payload.group is not None:
+        key = str(payload.group or "").strip().upper()
+        if key not in pairs.GROUP_KEYS:
+            raise HTTPException(status_code=400, detail="组只能是 P / L / M")
+        if key != str(pair.get("group_key") or "P").upper():
+            target = next(
+                (p for p in pairs.list_pairs(username, 100)
+                 if str(p.get("group_key") or "P").upper() == key and int(p["id"]) != int(pair["id"])),
+                None,
+            )
+            if not target:
+                # 这个组还没有模型：先建一个空的组容器，再把这一栏搬进去
+                target = pairs.create_pair(
+                    username, f"{key} 组协同", "", "", str(pair.get("workdir") or ""),
+                    active_a=False, active_b=False, group_key=key,
+                )
+            try:
+                moved = pairs.move_lane(int(pair["id"]), item["slot"], int(target["id"]))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            target_pair_id = int(target["id"])
+    if payload.label is not None or provider or memory is not None or payload.active is not None:
+        audit(
+            username, "pair_lane", f"协同 #{pair_id}：{item['slot'].upper()} 栏更新"
+            + (f"，名字改为「{payload.label}」" if payload.label else "")
+        )
+    result: dict[str, Any] = {
+        "ok": True,
+        "lane": moved or updated,
+        "pair": pairs.get_pair(int(pair["id"])) or pair,
+    }
+    if payload.group is not None:
+        result["group"] = str(payload.group).upper()
+        result["pair_id"] = target_pair_id or int(pair["id"])
+        result["moved"] = bool(moved)
+    return result
+
+
+@router.delete("/pairs/{pair_id}/lanes/{slot}")
+async def delete_pair_lane(pair_id: int, slot: str, user=Depends(get_current_user)):
+    """把一个模型移出组：它的会话和消息一起删，组里其它栏不受影响。"""
+    username = user.get("u", "")
+    pair = _pair_of(pair_id, username)
+    item = pairs.lane(pair, slot)
+    if not item:
+        raise HTTPException(status_code=404, detail="这一栏不存在")
+    session_id = pairs.remove_lane(int(pair["id"]), item["slot"])
+    run = _RUNS.pop(int(session_id), None)
+    if run and run.task and not run.task.done():
+        run.task.cancel()
+    cancel_agent(int(session_id), "这一栏已移出组")
+    with db() as conn:
+        conn.execute("DELETE FROM chat_messages WHERE session_id=?", (int(session_id),))
+        conn.execute("DELETE FROM chat_sessions WHERE id=?", (int(session_id),))
+    shared.reset(int(session_id))
+    forget_session_findings(int(session_id))
+    audit(
+        username, "pair_lane_remove",
+        f"{str(pair.get('group_key') or 'P').upper()} 组移出 {pairs.lane_label(pair, item['slot'])}",
+    )
+    return {"ok": True, "session_id": int(session_id)}
 
 
 def _memory_label(space_id, username: str) -> str:
@@ -1302,8 +1589,7 @@ async def pair_notes(pair_id: int, after: int = 0, user=Depends(get_current_user
         # 共享目录的实时清单：谁刚写了什么，界面和模型看到的是同一份
         "files": shared.tree(int(pair["session_a"])),
         "running": {
-            "a": agent_running(int(pair["session_a"])),
-            "b": agent_running(int(pair["session_b"])),
+            slot: agent_running(int(session_id)) for slot, session_id in _lane_sessions(pair).items()
         },
     }
 
@@ -1316,22 +1602,25 @@ async def pair_say(pair_id: int, payload: PairSayIn, user=Depends(get_current_us
     username = user.get("u", "")
     pair = _pair_of(pair_id, username)
     lane = (payload.lane or "both").strip().lower()
-    if lane not in ("a", "b", "both"):
-        raise HTTPException(status_code=400, detail="lane 只能是 a / b / both")
+    sessions = _lane_sessions(pair)
+    if lane not in ("both", "") and lane not in sessions:
+        raise HTTPException(status_code=400, detail="这一栏不在组里，刷新一下再试")
     content = payload.content.strip()
     if not content:
         raise HTTPException(status_code=400, detail="消息不能为空")
 
-    # 关掉的栏不接活：双发时自动跳过，单发时直接告诉他这一栏没开
-    if lane == "both":
+    # 关掉的栏不接活：全组下发时自动跳过，单发时直接说清是哪一栏没开
+    if lane in ("both", ""):
         targets = pairs.active_lanes(pair)
         if not targets:
-            raise HTTPException(status_code=400, detail="两栏都关着，先打开一栏再下发")
+            raise HTTPException(status_code=400, detail="组里没有开着的栏，先打开一栏再下发")
     else:
         if not pairs.lane_active(pair, lane):
-            raise HTTPException(status_code=400, detail=f"{lane.upper()} 栏已关闭，打开后才能下发")
+            raise HTTPException(
+                status_code=400,
+                detail=f"{pairs.lane_label(pair, lane)}已关闭，打开后才能下发",
+            )
         targets = [lane]
-    sessions = _lane_sessions(pair)
     # 用户每次下发任务，重置互相唤醒的额度：一轮任务内够分工与汇合，又不会无限接龙
     pairs.reset_budget(int(pair["id"]), pairs.DEFAULT_PEER_BUDGET)
     pairs.touch(int(pair["id"]))
@@ -1375,10 +1664,11 @@ async def pair_stop(pair_id: int, lane: str = "", user=Depends(get_current_user)
     """停止这一组：给了 lane 就只停那一栏，不给就两栏一起停。"""
     pair = _pair_of(pair_id, user.get("u", ""))
     wanted = (lane or "").strip().lower()
-    if wanted and wanted not in ("a", "b"):
-        raise HTTPException(status_code=400, detail="lane 只能是 a / b，留空表示两栏都停")
+    sessions = _lane_sessions(pair)
+    if wanted and wanted not in sessions:
+        raise HTTPException(status_code=400, detail="这一栏不在组里，留空表示全组都停")
     stopped: dict[str, bool] = {}
-    for item, session_id in _lane_sessions(pair).items():
+    for item, session_id in sessions.items():
         if wanted and item != wanted:
             continue
         hit = cancel_agent(session_id, "协同会话被停止")
@@ -1394,19 +1684,19 @@ async def pair_stop(pair_id: int, lane: str = "", user=Depends(get_current_user)
 async def delete_pair(pair_id: int, user=Depends(get_current_user)):
     username = user.get("u", "")
     pair = _pair_of(pair_id, username)
-    session_a, session_b = int(pair["session_a"]), int(pair["session_b"])
-    for session_id in (session_a, session_b):
-        run = _RUNS.pop(session_id, None)
+    session_ids = list(_lane_sessions(pair).values())
+    for session_id in session_ids:
+        run = _RUNS.pop(int(session_id), None)
         if run and run.task and not run.task.done():
             run.task.cancel()
-        cancel_agent(session_id, "协同会话已删除")
+        cancel_agent(int(session_id), "协同会话已删除")
     with db() as conn:
-        for session_id in (session_a, session_b):
-            conn.execute("DELETE FROM chat_messages WHERE session_id=?", (session_id,))
-            conn.execute("DELETE FROM chat_sessions WHERE id=?", (session_id,))
+        for session_id in session_ids:
+            conn.execute("DELETE FROM chat_messages WHERE session_id=?", (int(session_id),))
+            conn.execute("DELETE FROM chat_sessions WHERE id=?", (int(session_id),))
     pairs.delete_pair(int(pair["id"]))
-    for session_id in (session_a, session_b):
-        shared.reset(session_id)
-        forget_session_findings(session_id)
+    for session_id in session_ids:
+        shared.reset(int(session_id))
+        forget_session_findings(int(session_id))
     audit(username, "pair_delete", f"删除双模型协同 #{pair_id}")
     return {"ok": True}

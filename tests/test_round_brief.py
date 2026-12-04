@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -348,7 +349,9 @@ def test_frontend_wiring() -> None:
     check("表单只做添加，不再有保存", 'id="llm-add"' in html and 'id="llm-save"' not in html)
     check("添加走 POST 新接口", 'api("/api/connectors", { method: "POST", body })' in js)
     check("自定义模型必须填地址", "自定义模型要填 Base URL 与模型名称" in (ROOT / "mono/api/connectors.py").read_text(encoding="utf-8"))
-    check("静态资源换了版本号", "?v=20261203g" in html)
+    # 资源号每次发版都要跟着换：三个引用点必须同一个版本，不能只看写死的旧串
+    tags = set(re.findall(r"\?v=(\d{8}[a-z])", html))
+    check("静态资源换了版本号", len(tags) == 1 and "20261203g" not in tags, str(tags))
     check("接入列表名称与类型分两行", 'class="td-title"><strong>${esc(item.name)}</strong><small>' in js)
     check("接入列表表头说清两列", "名称 / 类型" in js)
 
