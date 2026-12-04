@@ -1351,10 +1351,32 @@ async function deleteFinding(findingId, title = "") {
   const label = title ? `「${title}」` : `#${findingId}`;
   if (!confirm(`删除漏洞 ${label}？\n\n只删这一条记录；会话、扫描、资产都不动，报告里也不会再出现。`)) return false;
   await api(`/api/findings/${findingId}`, { method: "DELETE" });
+  const id = Number(findingId);
+  // 对话里的那张卡当场收掉：同一个 id 再重画也不再出现（双栏页每来一条进展就重画）
+  DELETED_FINDINGS.add(id);
+  $$(`[data-finding-card="${id}"]`).forEach((node) => node.remove());
   toast("已删除这条漏洞");
-  await loadFindings({ quiet: true });
+  if (state.page === "findings") await loadFindings({ quiet: true });
   return true;
 }
+
+// 卡片上的「详情 / 删除」是后画上去的，用事件委托接：单栏、双栏重画多少次都有效
+document.addEventListener("click", (event) => {
+  const openBtn = event.target.closest("[data-open-finding]");
+  if (openBtn) {
+    event.preventDefault();
+    event.stopPropagation();
+    openFinding(Number(openBtn.dataset.openFinding)).catch((e) => toast(e.message, "error"));
+    return;
+  }
+  const delBtn = event.target.closest("[data-chat-del-finding]");
+  if (!delBtn) return;
+  event.preventDefault();
+  event.stopPropagation();
+  deleteFinding(Number(delBtn.dataset.chatDelFinding), delBtn.dataset.delTitle || "").catch((e) => {
+    toast(e.message, "error");
+  });
+});
 
 async function openFinding(findingId) {
   try {
@@ -2598,13 +2620,26 @@ function chatConfirmCard(message) {
 }
 
 // 思考超过 3 秒就把已用时间显示出来，用户知道它还在干活，而不是卡住了
+// 删过的那几条：卡片在用同一个 id 重画时直接不再出现
+// （双栏页每来一条进展就重画一次，不记住的话删掉的卡下一帧又冒出来）
+const DELETED_FINDINGS = new Set();
+
 // 实时漏洞卡：模型一确认并归档，就在对话里就地出现，不用等任务结束再去漏洞结果页刷
 function chatFindingCard(message) {
   const card = message.finding || {};
+  const fid = Number(card.finding_id || 0);
+  if (fid && DELETED_FINDINGS.has(fid)) return "";
   const sev = ["critical", "high", "medium", "low", "info"].includes(card.severity) ? card.severity : "info";
   const domain = card.domain || "未标注域名";
   const url = card.url || "";
-  return `<div class="chat-msg finding">
+  // 填错的、跑歪的当场就能删：不用先跳到漏洞结果页去找同一条
+  const actions = fid
+    ? `<div class="chat-finding-actions">
+        <button class="chat-finding-btn" type="button" data-open-finding="${fid}">详情</button>
+        <button class="chat-finding-btn danger" type="button" data-chat-del-finding="${fid}" data-del-title="${esc(card.title || "")}">删除</button>
+      </div>`
+    : "";
+  return `<div class="chat-msg finding" data-finding-card="${fid || ""}">
     <div class="chat-finding hit-${sev}">
       <div class="chat-finding-head">
         ${sevBadge(sev)}
@@ -2615,6 +2650,7 @@ function chatFindingCard(message) {
         ${card.capability ? `<span class="chip">${esc(card.capability)}</span>` : ""}
         <span class="chat-finding-url mono">${esc(url)}</span>
       </div>
+      ${actions}
     </div>
   </div>`;
 }

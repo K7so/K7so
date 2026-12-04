@@ -1326,6 +1326,16 @@ td.mono-cell, td .mono { font-size: 14px; }
 .chat-finding-head strong { font-size: 15px; font-weight: 650; line-height: 1.5; color: var(--white); background: none; }
 .chat-finding-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chat-finding-url { font-size: 10.5px; color: var(--dim); word-break: break-all; }
+/* 卡片右下角的两个小动作：详情走弹窗，删除直接删这一条 */
+.chat-finding-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.chat-finding-btn {
+  font: inherit; font-size: 11px; letter-spacing: .04em; cursor: pointer;
+  padding: 3px 10px; border-radius: 3px; color: var(--muted);
+  border: 1px solid var(--line); background: rgba(255,255,255,.02);
+}
+.chat-finding-btn:hover { color: var(--white); border-color: var(--line-strong); background: rgba(255,255,255,.05); }
+.chat-finding-btn.danger { color: #ff8ba0; border-color: rgba(255,139,160,.35); }
+.chat-finding-btn.danger:hover { color: #ffb3c1; border-color: rgba(255,139,160,.6); background: rgba(255,139,160,.1); }
 
 /* ============================================================
    空会话引导 + 选择题卡片

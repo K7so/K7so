@@ -29,6 +29,7 @@ CASES = [
     ("多模型分组与情报出处", "tests/test_duo_groups.py"),
     ("漏洞结果删除与分层", "tests/test_findings_manage.py"),
     ("进度不重复播报", "tests/test_progress_dup.py"),
+    ("对话上限自动清理", "tests/test_chat_retention.py"),
     ("模型记忆空间", "tests/test_memory_spaces.py"),
 ]
 

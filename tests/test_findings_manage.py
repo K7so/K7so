@@ -117,6 +117,12 @@ def main() -> int:
         check("删除走 DELETE 接口", 'method: "DELETE"' in js)
         check("操作列有表头", 'class="col-act"' in js and "操作" in js)
         check("删除前要确认", "只删这一条记录" in js)
+        # 对话里的漏洞卡也要能删：不用先跳到漏洞结果页去找同一条
+        check("对话漏洞卡带删除按钮", 'data-chat-del-finding="${fid}"' in js)
+        check("对话漏洞卡能看详情", 'data-open-finding="${fid}"' in js)
+        check("删完当场收掉卡片", "DELETED_FINDINGS.add(id)" in js and "data-finding-card" in js)
+        check("重画也不再冒出来", "DELETED_FINDINGS.has(fid)) return" in js)
+        check("卡片动作有样式", ".chat-finding-actions {" in css and ".chat-finding-btn.danger" in css)
 
         # ---------- 前端：危害深浅 ----------
         check("行按等级挂类", 'sev-row-${sevKey(item.severity)}' in js)

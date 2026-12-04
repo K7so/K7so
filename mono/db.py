@@ -10,6 +10,7 @@ from typing import Any, Iterable
 
 from .catalog import CONNECTOR_CATALOG
 from .config import (
+    CHAT_KEEP_MESSAGES,
     DB_PATH,
     DEFAULT_ADMIN,
     DEFAULT_ADMIN_PASSWORD,
@@ -445,11 +446,52 @@ def _migrate_connectors(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE connectors SET kind = key WHERE kind = '' OR kind IS NULL")
 
 
+def _install_message_trim(conn: sqlite3.Connection) -> None:
+    """每个会话只留最近 CHAT_KEEP_MESSAGES 条，更早的随写入自动删掉，不提示用户。
+
+    做成触发器而不是在每个写入点各写一遍：写消息的地方散在好几个模块（用户发言、
+    AI 正文、进展、漏洞卡、自动继续），漏掉任何一处，那一类消息就会无限增长。
+    删除只按本会话算，别的会话不受影响；老库里已经攒过头的，启动时顺手清到上限。
+    """
+    keep = int(CHAT_KEEP_MESSAGES)
+    conn.execute("DROP TRIGGER IF EXISTS trg_chat_messages_trim")
+    # 每 20 条才查一次：删的永远是最早的那批，晚删一两条不影响上限，但省掉每条都数一遍的开销
+    conn.execute(
+        f"""
+        CREATE TRIGGER trg_chat_messages_trim
+        AFTER INSERT ON chat_messages
+        WHEN NEW.id % 20 = 0
+        BEGIN
+            DELETE FROM chat_messages
+             WHERE session_id = NEW.session_id
+               AND id <= (
+                   SELECT id FROM chat_messages
+                    WHERE session_id = NEW.session_id
+                    ORDER BY id DESC LIMIT 1 OFFSET {keep}
+               );
+        END
+        """
+    )
+    # 升级前就已经超量的会话：启动时清一次，窗口之外的老行不再保留
+    for row in conn.execute(
+        "SELECT session_id FROM chat_messages GROUP BY session_id HAVING COUNT(*) > ?",
+        (keep,),
+    ).fetchall():
+        conn.execute(
+            """DELETE FROM chat_messages
+                WHERE session_id = ?
+                  AND id <= (SELECT id FROM chat_messages
+                              WHERE session_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)""",
+            (int(row["session_id"]), int(row["session_id"]), keep),
+        )
+
+
 def _migrate_chat_messages(conn: sqlite3.Connection) -> None:
     """进度条目要记住自己的等级：冷却期内被降级的关键说法，刷新后不能又变回高亮。"""
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(chat_messages)").fetchall()}
     if "level" not in existing:
         conn.execute("ALTER TABLE chat_messages ADD COLUMN level TEXT DEFAULT ''")
+    _install_message_trim(conn)
 
 
 def _migrate_chat_sessions(conn: sqlite3.Connection) -> None:

@@ -350,7 +350,8 @@ check(
 check("齿轮和面板有样式", ".duo-gear" in css and ".duo-lane-menu" in css)
 check("点齿轮才展开", "function duoToggleMenu(" in js and "duo-a-gear" not in js)
 check("点面板外面或按 Esc 收起", "function duoCloseMenus(" in js and 'event.key === "Escape"' in js)
-check("漏洞卡不再有看证据按钮", "看证据" not in appjs and "data-open-finding" not in appjs)
+# 卡片上只留「详情 / 删除」两个小动作，不再堆一排看证据的按钮
+check("漏洞卡只留详情与删除", "看证据" not in appjs and "data-chat-del-finding" in appjs)
 check("每栏有单独的停止按钮", 'id="duo-a-stop"' in html and 'id="duo-b-stop"' in html)
 check("关闭态整栏变暗并且输入口锁住", ".duo-lane.off" in css and ".duo-lane.off .duo-composer" in css)
 check("前端会落库单栏开关", "function duoSetLaneActive(" in js and "body: { active: !!on }" in js)

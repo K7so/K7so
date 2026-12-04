@@ -22,7 +22,7 @@ SECRET_PATH = DATA_DIR / ".secret"
 
 APP_NAME = "K7so"
 APP_SUBTITLE = "Agent 渗透测试平台"
-APP_VERSION = "3.7.13"
+APP_VERSION = "3.7.14"
 
 # 默认用普通浏览器 UA：目标是业务系统时，非浏览器指纹容易被 WAF 直接拦掉
 DEFAULT_USER_AGENT = (
@@ -39,6 +39,11 @@ INITIAL_PASSWORD_FILE = DATA_DIR / "初始口令.txt"
 
 SESSION_COOKIE = "mono_session"
 SESSION_TTL = 12 * 3600
+
+# 每个会话最多留多少条聊天记录：写满之后每来一条就悄悄删掉最早的，不提示、不打断当前轮次。
+# 一场测试光是进展就能写上百条，长跑会话不封顶的话，刷新、回放、切会话只会越来越慢。
+# 只删界面用的历史行：模型上下文本来也只取最近 40 条，漏洞本体存在 findings 表里，不受影响。
+CHAT_KEEP_MESSAGES = max(100, int(env("KEEP_MESSAGES", "600") or 600))
 
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
 SEVERITY_LABELS = {
