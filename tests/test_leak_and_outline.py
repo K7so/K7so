@@ -176,38 +176,40 @@ def test_prompts() -> None:
     check("主提示词写明判定门槛", "正常用户看不到" in agent.SYSTEM_PROMPT)
     check("主提示词点明公开信息不算泄露", "不算泄露" in agent.SYSTEM_PROMPT)
     check(
-        "主提示词要求按域名逐条写出标题与报文",
-        "请求包" in agent.SYSTEM_PROMPT
-        and "该域名在本次测试里出现过的全部漏洞" in agent.SYSTEM_PROMPT
-        and "不要重复列举" in agent.SYSTEM_PROMPT,
+        "主提示词要求漏洞统一落在漏洞结果页",
+        "漏洞已在漏洞结果中汇总" in agent.SYSTEM_PROMPT
+        and "正文里不要再罗列漏洞清单" in agent.SYSTEM_PROMPT
+        and "一步一对报文" in agent.SYSTEM_PROMPT,
     )
     check(
-        "硬性要求写的是「每一轮工作完成之后」",
-        "每一轮工作完成之后" in agent.SYSTEM_PROMPT
-        and "自动继续接龙的每一轮收尾都要写" in agent.SYSTEM_PROMPT,
+        "收尾只回一句、不再写总结",
+        "一轮结束只回一句" in agent.SYSTEM_PROMPT
+        and "不要按域名铺总结" in agent.SYSTEM_PROMPT,
     )
     check("深度轮提示词已随自动迭代下线", not hasattr(agent, "DEEP_ROUND_PROMPT"))
     check("催办提示词带上门槛", "正常用户看不到" in agent.NEXT_ROUND_PROMPT)
     check("收尾自检要查泄露门槛", "正常用户看不到" in agent.SELF_CHECK_PROMPT)
-    check("收尾自检要查报文有没有写全", "请求包" in agent.SELF_CHECK_PROMPT and "响应包" in agent.SELF_CHECK_PROMPT)
     check(
-        "主提示词要求写清一步步的复现过程",
-        "怎么一步步打出来的" in agent.SYSTEM_PROMPT
-        and "步骤1：做了什么" in agent.SYSTEM_PROMPT
-        and "一步一对" in agent.SYSTEM_PROMPT,
+        "收尾自检要查归档报文有没有写全",
+        "request_packet" in agent.SELF_CHECK_PROMPT and "response_packet" in agent.SELF_CHECK_PROMPT,
+    )
+    check(
+        "主提示词要求每一步都进 steps",
+        "steps" in agent.SYSTEM_PROMPT
+        and "action" in agent.SYSTEM_PROMPT
+        and "why" in agent.SYSTEM_PROMPT,
     )
     check(
         "主提示词要求每步各自配对报文",
-        "请求包N / 响应包N" in agent.SYSTEM_PROMPT
-        and "不能代替前面几步" in agent.SYSTEM_PROMPT,
+        "一步一对报文" in agent.SYSTEM_PROMPT and "packet_gap" in agent.SYSTEM_PROMPT,
     )
     check(
-        "主提示词要求报文别整页贴、太长就节选",
-        "报文别整页贴" in agent.SYSTEM_PROMPT and "以下为节选" in agent.SYSTEM_PROMPT,
+        "主提示词明确正文不贴报文",
+        "不要贴请求包/响应包" in agent.SYSTEM_PROMPT,
     )
     check(
         "收尾自检也查每一步的报文",
-        "每一步自己的请求包N与响应包N" in agent.SELF_CHECK_PROMPT,
+        "每一步都有 action / result / why" in agent.SELF_CHECK_PROMPT,
     )
     record_spec = next(
         item["function"] for item in agent.TOOL_SPECS if item["function"]["name"] == "record_finding"

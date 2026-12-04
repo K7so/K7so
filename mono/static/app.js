@@ -1197,6 +1197,39 @@ function findingExplanation(item) {
     .join("\n\n") || "—";
 }
 
+// 归档时模型把「每一步做了什么、看到什么、为什么这么判」连同该步自己的报文一起存进 steps。
+// 漏洞结果页要的就是这个：一条漏洞可能打了好几步，每一步都得有它自己的请求包与响应包，
+// 只摊最后一份等于把复现过程截断了。
+function findingSteps(item) {
+  try {
+    const raw = typeof item.steps === "string" ? JSON.parse(item.steps || "[]") : item.steps;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((step) => step && (step.action || step.request_packet || step.response_packet));
+  } catch (error) {
+    return [];
+  }
+}
+
+function stepsSections(item) {
+  const steps = findingSteps(item);
+  if (!steps.length) {
+    return `
+      <div class="detail-section"><label>请求包</label><pre class="packet">${esc(item.request_packet || "—")}</pre></div>
+      <div class="detail-section"><label>响应包</label><pre class="packet">${esc(item.response_packet || "—")}</pre></div>`;
+  }
+  return steps.map((step, index) => {
+    const n = index + 1;
+    return `
+      <div class="step-block">
+        <div class="step-head"><span class="step-no">步骤${n}</span><span>${esc(step.action || `第 ${n} 步`)}</span></div>
+        ${step.result ? `<div class="step-meta"><label>看到什么</label><p>${esc(step.result)}</p></div>` : ""}
+        ${step.why ? `<div class="step-meta"><label>由此判断</label><p>${esc(step.why)}</p></div>` : ""}
+        <div class="detail-section"><label>请求包${n}</label><pre class="packet">${esc(step.request_packet || "—")}</pre></div>
+        <div class="detail-section"><label>响应包${n}</label><pre class="packet">${esc(step.response_packet || "—")}</pre></div>
+      </div>`;
+  }).join("");
+}
+
 function domainSevChips(group) {
   return ["critical", "high", "medium", "low", "info"]
     .filter((key) => Number(group[key] || 0) > 0)
@@ -1226,8 +1259,7 @@ function findingRows(items) {
             <div class="finding-expand-body">
               <div class="detail-section"><label>漏洞 URL</label><p class="mono">${esc(findingUrl(item))}</p></div>
               <div class="detail-section"><label>文字解释</label><p>${esc(findingExplanation(item))}</p></div>
-              <div class="detail-section"><label>请求包</label><pre class="packet">${esc(item.request_packet || "—")}</pre></div>
-              <div class="detail-section"><label>响应包</label><pre class="packet">${esc(item.response_packet || "—")}</pre></div>
+              ${stepsSections(item)}
             </div>
           </td>
         </tr>`).join("");
@@ -1402,8 +1434,8 @@ async function openFinding(findingId) {
           </div>
           <div class="detail-section"><label>漏洞描述</label><p>${esc(finding.description || "—")}</p></div>
           <div class="detail-section"><label>验证依据</label><pre>${esc(finding.evidence || "—")}</pre></div>
-          <div class="detail-section"><label>复现请求包</label><pre class="packet">${esc(finding.request_packet || "—")}</pre></div>
-          <div class="detail-section"><label>复现响应包</label><pre class="packet">${esc(finding.response_packet || "—")}</pre></div>
+          <div class="detail-section"><label>复现过程</label><p>${findingSteps(finding).length ? `共 ${findingSteps(finding).length} 步，每一步的请求包与响应包见下。` : "归档时没有分步报文，下面是这一条的主请求与主响应。"}</p></div>
+          ${stepsSections(finding)}
           <div class="detail-section"><label>修复建议</label><p>${esc(finding.remediation || "—")}</p></div>
         </div>`,
       footer: `<button class="btn danger" id="finding-del">删除这条</button>

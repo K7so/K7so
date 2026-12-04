@@ -32,6 +32,7 @@ CASES = [
     ("对话上限自动清理", "tests/test_chat_retention.py"),
     ("情报旁路预判（干活时同时读）", "tests/test_intel_sidecar.py"),
     ("一步多动作并发提速", "tests/test_parallel_speed.py"),
+    ("测试流量无痕", "tests/test_no_trace.py"),
     ("模型记忆空间", "tests/test_memory_spaces.py"),
 ]
 

@@ -22,13 +22,37 @@ SECRET_PATH = DATA_DIR / ".secret"
 
 APP_NAME = "K7so"
 APP_SUBTITLE = "Agent 渗透测试平台"
-APP_VERSION = "3.7.15"
+APP_VERSION = "3.7.16"
 
 # 默认用普通浏览器 UA：目标是业务系统时，非浏览器指纹容易被 WAF 直接拦掉
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
+
+# 测试流量无痕：发往目标的请求不允许留下任何平台指纹。
+# 目标只要在日志里看到 K7so、mono-pentest、mono_session，就知道流量来自这个平台，
+# 等于把「谁在测我」直接告诉对方。这几个词按子串匹配、不分大小写。
+PLATFORM_TRACES = (
+    "k7so",
+    "mono-pentest",
+    "mono_pentest",
+    "mono_session",
+)
+
+
+def has_platform_trace(text: str) -> bool:
+    """这段文本里有没有平台标识（UA、请求头、报文、命令行都拿它判）。"""
+    low = str(text or "").lower()
+    return any(marker in low for marker in PLATFORM_TRACES)
+
+
+def clean_user_agent(value: str) -> str:
+    """UA 带平台标识或为空时，一律换成普通浏览器 UA。"""
+    text = str(value or "").strip()
+    if not text or has_platform_trace(text):
+        return DEFAULT_USER_AGENT
+    return text
 
 DEFAULT_ADMIN = env("ADMIN_USER", "admin")
 # 初始口令不写死在代码里：留空就表示「首次启动随机生成一个」，

@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ..config import clean_user_agent
+
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 COMMON_PORTS: dict[str, list[int]] = {
@@ -160,7 +162,9 @@ async def fetch_sensitive_paths(
             confidence="high",
         )
         finding["url"] = url
-        finding["request_packet"] = request_packet_text("GET", url, "K7so-Pentest/1.0")
+        # 报文里的 UA 必须就是实际发出去的那一份，不能写死一个带平台名的 UA
+        sent_ua = clean_user_agent(str(client.headers.get("user-agent") or ""))
+        finding["request_packet"] = request_packet_text("GET", url, sent_ua)
         finding["response_packet"] = response_packet_text(resp, body)
         findings.append(finding)
     return findings
@@ -391,6 +395,8 @@ async def probe_targets(
     sensitive_checks: bool = False,
 ) -> list[dict[str, Any]]:
     """对目标执行 HTTP 探测；失败时自动在 https/http 之间回退。"""
+    # 探测流量同样无痕：设置里填了平台 UA 也不许发出去
+    user_agent = clean_user_agent(user_agent)
     semaphore = asyncio.Semaphore(max(2, concurrency))
     results: list[dict[str, Any]] = []
 

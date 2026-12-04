@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from ..config import has_platform_trace
 from ..db import audit, get_settings, set_settings
 from ..engine.workspace import memory_info, work_info
 from .deps import get_current_user
@@ -108,6 +109,12 @@ async def update_settings(payload: SettingsIn, user=Depends(get_current_user)):
             text = str(value).strip()
             if not text:
                 raise HTTPException(status_code=400, detail="User-Agent 不能为空")
+            # 测试流量不能带平台标识：这里直接拦住，别让「配置一下」变成主动留痕
+            if has_platform_trace(text):
+                raise HTTPException(
+                    status_code=400,
+                    detail="User-Agent 不能包含平台标识（K7so / mono-pentest 等），否则测试目标能认出流量来自本平台",
+                )
             values[key] = text[:200]
         else:
             values[key] = str(value).strip()[:2000]

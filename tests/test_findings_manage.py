@@ -165,6 +165,14 @@ def main() -> int:
         check("切回标签页立刻补一次", "visibilitychange" in js)
         check("新漏洞到了会提示", "新到" in js)
 
+        # ---------- 漏洞结果：每一步自己的请求包与响应包 ----------
+        check("详情按 steps 逐步摊开", "function stepsSections(" in js and "findingSteps(" in js)
+        check("每一步带编号与动作", "step-no" in js and "步骤${n}" in js)
+        check("每一步各自配对报文", "请求包${n}" in js and "响应包${n}" in js)
+        check("没有步骤时退回主报文", "item.request_packet" in js and "item.response_packet" in js)
+        check("步骤块有样式", ".step-block {" in css and ".step-no {" in css)
+        check("报文过长可滚动", ".detail-section pre.packet { max-height: 240px; overflow: auto; }" in css)
+
     failed = [item for item in RESULTS if not item[1]]
     print("\n" + "=" * 60)
     print(f"共 {len(RESULTS)} 项，通过 {len(RESULTS) - len(failed)} 项，失败 {len(failed)} 项")

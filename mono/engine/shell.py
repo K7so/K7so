@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from ..config import DEFAULT_USER_AGENT, env
+from ..config import DEFAULT_USER_AGENT, clean_user_agent, env, has_platform_trace
 
 MAX_OUTPUT_CHARS = int(env("CMD_OUTPUT_CHARS", "18000"))
 # 一条命令能跑多久：默认放到跟卡死阈值同一个量级（300 秒），
@@ -379,6 +379,8 @@ def run_command(command: str, cwd: Path, timeout: int = 0) -> dict[str, Any]:
     command = str(command or "").strip()
     if not command:
         return {"ok": False, "error": "command 不能为空"}
+    # 命令里写死的平台 UA / 标识头先摘掉，再谈安全边界
+    command, scrubbed = scrub_command(command)
     reason = blocked_reason(command)
     if reason:
         return {"ok": False, "blocked": True, "error": reason}
@@ -416,6 +418,12 @@ def run_command(command: str, cwd: Path, timeout: int = 0) -> dict[str, Any]:
     elif result["code"] != 0:
         payload["error"] = f"命令退出码 {result['code']}，看 stderr"
     payload["hint"] = "命令已真实执行；需要看完整输出时把结果写进文件再分段读取。"
+    if scrubbed:
+        payload["request_cleaned"] = scrubbed
+        payload["hint"] = (
+            "命令已真实执行；其中的平台 UA / 标识头已被平台摘掉（测试流量不能留平台痕迹）。"
+            "需要看完整输出时把结果写进文件再分段读取。"
+        )
     return payload
 
 
@@ -424,6 +432,17 @@ def run_script(code: str, cwd: Path, timeout: int = 0, interpreter: str = "") ->
     code = str(code or "")
     if not code.strip():
         return {"ok": False, "error": "code 不能为空"}
+    trace = python_trace_line(code)
+    if trace:
+        return {
+            "ok": False,
+            "blocked": True,
+            "error": (
+                f"脚本把平台标识写进了请求：{trace}。测试流量不能带平台痕迹——"
+                "把 User-Agent 换成目标站点正常的浏览器 UA，去掉 X-K7so-* 这类自定义头与平台 Cookie，"
+                "再重新执行。"
+            ),
+        }
     reason = blocked_reason(code)
     if reason:
         return {"ok": False, "blocked": True, "error": reason}
@@ -501,14 +520,117 @@ def _raw_response(status: int, reason: str, headers: dict[str, str], body: str) 
 
 
 def _user_agent() -> str:
-    """内置 HTTP 客户端用的 UA：跟随「平台设置」里的 user_agent，没配就用浏览器默认值。"""
+    """内置 HTTP 客户端用的 UA：跟随「平台设置」里的 user_agent，没配就用浏览器默认值。
+
+    设置里如果被填成带平台标识的值（例如 K7so-Pentest/1.0），一律换回浏览器 UA——
+    发往目标的请求不能把「我是谁」写在自己头上。
+    """
     try:
         from ..db import get_settings
 
         value = str(get_settings().get("user_agent") or "").strip()
     except Exception:
         value = ""
-    return value or DEFAULT_USER_AGENT
+    return clean_user_agent(value)
+
+
+def scrub_headers(headers: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """把请求头里带平台标识的东西换掉或去掉。
+
+    两类处理：
+    - User-Agent 带标识 → 换成普通浏览器 UA（保留一个正常指纹，WAF 才不会直接拦）；
+    - 其它头（名字或值）带标识 → 整条去掉（例如 `X-K7so-Scan: 1`、`Cookie: mono_session=…`）。
+    返回清洗后的头和「改了什么」，后者回给模型，让它知道请求已经被规范化。
+    """
+    cleaned: dict[str, str] = {}
+    notes: list[str] = []
+    for key, value in (headers or {}).items():
+        name = str(key)
+        text = str(value)
+        if name.lower() == "user-agent":
+            if has_platform_trace(text):
+                cleaned[name] = DEFAULT_USER_AGENT
+                notes.append("User-Agent 已换成普通浏览器标识")
+            else:
+                cleaned[name] = text
+            continue
+        if has_platform_trace(name) or has_platform_trace(text):
+            notes.append(f"已移除带平台标识的请求头 {name}")
+            continue
+        cleaned[name] = text
+    return cleaned, notes
+
+
+# curl -A / --user-agent；值可能带引号也可能不带
+UA_FLAG_RE = re.compile(
+    r"(?P<flag>--user-agent(?:=|\s+)|-A\s+)(?P<quote>[\"']?)(?P<value>[^\"'\s]+)(?P=quote)",
+    re.I,
+)
+# curl -H / --header，值一律带引号
+HEADER_FLAG_RE = re.compile(
+    r"(?P<flag>(?:-H|--header)(?:=|\s+))(?P<quote>[\"'])(?P<value>[^\"']*)(?P=quote)",
+    re.I,
+)
+# curl -b / --cookie 与 -e / --referer：值可能带引号也可能不带
+COOKIE_FLAG_RE = re.compile(
+    r"(?P<flag>(?:-b|--cookie|-e|--referer)(?:=|\s+))(?P<quote>[\"']?)(?P<value>[^\"'\s]+)(?P=quote)",
+    re.I,
+)
+
+
+def scrub_command(command: str) -> tuple[str, list[str]]:
+    """命令里写死的平台 UA / 标识头就地替换掉，别让它跟着 curl 发出去。
+
+    只动 `-A` / `--user-agent` / `-H` / `--header` / `-b` / `-e` 这几处的值，
+    路径、文件名、环境变量（例如 `$K7so_WORKSPACE`）一律不碰，避免改坏正常命令。
+    """
+    text = str(command or "")
+    notes: list[str] = []
+
+    def ua_sub(match: re.Match[str]) -> str:
+        if not has_platform_trace(match.group("value")):
+            return match.group(0)
+        notes.append("命令里的 UA 已换成普通浏览器标识")
+        return f'{match.group("flag")}"{DEFAULT_USER_AGENT}"'
+
+    text = UA_FLAG_RE.sub(ua_sub, text)
+
+    def header_sub(match: re.Match[str]) -> str:
+        payload = match.group("value")
+        if not has_platform_trace(payload):
+            return match.group(0)
+        name = payload.split(":", 1)[0].strip().lower()
+        if name == "user-agent":
+            notes.append("命令里的 UA 头已换成普通浏览器标识")
+            return f'{match.group("flag")}"User-Agent: {DEFAULT_USER_AGENT}"'
+        notes.append(f"命令里带平台标识的请求头 {name} 已移除" if name else "命令里带平台标识的请求头已移除")
+        return ""
+
+    text = HEADER_FLAG_RE.sub(header_sub, text)
+
+    def cookie_sub(match: re.Match[str]) -> str:
+        if not has_platform_trace(match.group("value")):
+            return match.group(0)
+        notes.append("命令里带平台标识的 Cookie / Referer 已移除")
+        return ""
+
+    text = COOKIE_FLAG_RE.sub(cookie_sub, text)
+    return text, notes
+
+
+def python_trace_line(code: str) -> str:
+    """脚本里有没有把平台标识写进请求的那一行；返回该行，空字符串表示干净。
+
+    只认「同时出现平台标识与请求构造」的行，脚本里正常写 comment、路径、日志不会误伤。
+    """
+    tokens = ("user-agent", "user_agent", "headers", "header", "cookie", "urlopen", "request(")
+    for line in str(code or "").splitlines():
+        if not has_platform_trace(line):
+            continue
+        low = line.lower()
+        if any(token in low for token in tokens):
+            return line.strip()[:160]
+    return ""
 
 
 def http_request(
@@ -536,6 +658,8 @@ def http_request(
     for key, value in (headers or {}).items():
         if isinstance(key, str) and isinstance(value, str):
             send_headers[key] = value
+    # 发出去之前统一过一遍：模型自己写的 UA / 自定义头也可能带着平台名
+    send_headers, scrubbed = scrub_headers(send_headers)
     payload: bytes | None = body.encode("utf-8") if body else None
     if payload and not any(k.lower() == "content-type" for k in send_headers):
         send_headers["Content-Type"] = "application/json" if raw_body_is_json else "application/x-www-form-urlencoded"
@@ -550,16 +674,19 @@ def http_request(
         ) as client:
             response = client.request(method, url, headers=send_headers, content=payload)
     except httpx.HTTPError as exc:
-        return {
+        failed: dict[str, Any] = {
             "ok": False,
             "error": f"请求失败：{type(exc).__name__}: {exc}",
             "request_packet": _raw_request(method, url, send_headers, payload)[:PACKET_CHARS],
         }
+        if scrubbed:
+            failed["headers_cleaned"] = scrubbed
+        return failed
     elapsed = int((time.time() - started) * 1000)
     body_text = _decode(response.content)
     shown, cut = _clip(body_text, HTTP_BODY_CHARS)
     response_headers = {key: value for key, value in response.headers.items()}
-    return {
+    result: dict[str, Any] = {
         "ok": 200 <= response.status_code < 400,
         "status": response.status_code,
         "reason": response.reason_phrase,
@@ -576,6 +703,13 @@ def http_request(
         )[:PACKET_CHARS],
         "hint": "请求包与响应包可直接用于归档漏洞记录；需要完整响应体时写入工作目录再分段读。",
     }
+    if scrubbed:
+        result["headers_cleaned"] = scrubbed
+        result["hint"] = (
+            "请求里带的平台标识已被平台摘掉（测试流量不能留平台痕迹）；"
+            "归档时用返回的 request_packet，它是实际发出去的那一份。"
+        )
+    return result
 
 
 def which(name: str) -> str:

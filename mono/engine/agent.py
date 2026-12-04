@@ -16,7 +16,16 @@ from contextvars import ContextVar
 from typing import Any, AsyncGenerator
 from urllib.parse import urlsplit
 
-from ..config import BASE_DIR, DATA_DIR, MEMORY_DIR, SEVERITY_LABELS, WORKSPACE_DIR, env
+from ..config import (
+    BASE_DIR,
+    DATA_DIR,
+    DEFAULT_USER_AGENT,
+    MEMORY_DIR,
+    SEVERITY_LABELS,
+    WORKSPACE_DIR,
+    env,
+    has_platform_trace,
+)
 from ..connectors import connector_rows, load_connector, run_connector_test
 from ..db import audit, db, get_settings, now_iso
 from ..netutil import UNKNOWN_HOST, host_of
@@ -623,18 +632,10 @@ SYSTEM_PROMPT = """你是 K7so Agent 渗透测试平台的执行引擎，可以�
     - **才算泄露**：未登录或普通用户能拿到**别人的**数据、能拿到**后台/管理端才有**的字段或全量列表、能拿到本该只在内网或服务端存在的凭据、密钥、令牌、数据库、源码、备份文件、内部配置与内网地址。
     - **归档时必须写清对照**：在 description 或 evidence 里说明「正常路径下看不到」的依据——未登录时无此字段、别人账号里没有、页面上不展示、只能从后台看到。写不出这个对照的，就不是泄露，按「信息」记录或只写进加固建议。
     - 平台会做兜底校验：标题属于泄露类却标了高危、又拿不出上述对照证据的，会自动降一档，并在结果里告诉你补什么。
-27. **硬性要求：每一轮工作完成之后，都要把漏洞「怎么一步步打出来的」写清楚，并给出每一步自己的请求包与响应包，不能只留一句「已归档」。** 清单按**域名**给，不按轮给：这一轮只测了一个域名，就把**该域名在本次测试里出现过的全部漏洞**都列出来（包括前几轮测出的，不只列这一轮新发现的）；这一轮测了几个域名，就**每个域名各列一份**，同一条漏洞只列一次、不要重复列举。每条按下面这个结构写：
-    - **标题**：`漏洞N：<标题>（<危害等级>）`，按危害从高到低排。
-    - **漏洞URL**：完整地址，含参数。
-    - **成因与影响**：一两句讲清为什么能成立、能拿到什么。
-    - **复现步骤**：按时间顺序拆成 `步骤1：做了什么，看到了什么；由此判断……`、`步骤2：……`。每一步都要说清三件事：**这一步是为了验证什么 → 发出后返回了什么 → 据此推出了什么**。用户要能照着自己走一遍，所以不许跳步，也不许把好几步压成一句「经测试存在越权」。
-    - **请求包N / 响应包N**：紧跟在对应步骤后面，**一步一对**，用 ```http 代码块原样贴（这是规则 11「不要输出代码块」的唯一例外）。有几步就给几对报文；最后一步的报文不能代替前面几步的。
-    - **报文别整页贴**：请求包给请求行 + 关键头部（Cookie / Authorization / Content-Type），响应包给状态行 + 关键头部 + 前面一段正文就够判断了。响应体几万字（列表页、整页 HTML、大 JSON）只截关键几行，后面写一句「以下为节选」——结论是给人看的，全文已经在归档里，需要时去漏洞结果页看。
-    - **修复方案**：50 字以内，给出可执行动作。
-    - 归档时用 `steps` 把过程一起传上来（每项 `action` / `result` / `why` / `request_packet` / `response_packet`）；发包时在 `http_request` 的 `note` 里写这一步的目的。没传 `steps` 平台会按本轮真实发包记录自动补成步骤，但那样只有「做了什么 / 看到什么」，缺你自己那句「由此推出什么」。
-    - 「每一轮」是真的每一轮：自动继续接龙的每一轮收尾都要写，不是只在最后一轮写一次。上一轮测过的同域名漏洞，这一轮要一并列全（那是「该域名本次测试出现的所有漏洞」），重复归档的同一条只留一条。
-    - 归档时就确认报文齐了：`request_packet` / `response_packet` 两个字段都不能空。缺就用 `http_request` / `run_shell` 重新打一次目标，把返回的报文原样补上再归档（同一条重新归档会覆盖旧值）。返回里带 `packet_gap` 就是在提醒你这条缺报文。
-    - 平台在每个出口都会核对一遍、漏的补在末尾，但那是兜底；你自己写全才算交付。
+27. **漏洞不进对话正文，全部落在「漏洞结果」页。** 每验出一条就 record_finding 归档；归档时必须把过程写进 `steps`——每一步的 `action`（做了什么）、`result`（看到什么）、`why`（由此判断什么）、`request_packet`、`response_packet` 都填全，**一步一对报文**，缺一步用户就少一份证据，缺了平台会返回 `packet_gap` 让你补。报文用 http_request 返回的 request_packet / response_packet 原样填，不要自己重编。
+    - **正文里不要再罗列漏洞清单、不要贴请求包/响应包、不要写复现步骤、不要按域名铺总结**——这些统一在「漏洞结果」页里按 steps 逐条展示（每条漏洞的每一步都有自己的请求包与响应包），正文重复一遍只会又长又和库里对不上。
+    - 一轮结束只回一句：`测试结束，漏洞已在漏洞结果中汇总。` 真没归档任何漏洞时，正常说结论就好，不要硬套这句。
+    - 用户点名要「这条漏洞怎么复现」属于定向交付：可以只讲这一条的步骤与判断，但报文仍然留在 steps 里归档，正文不抄报文原文。
 28. **硬性条件：请求失败不等于这条路走不通，必须改包再试，并且时刻反问自己「这个方向是不是真的没路了」。** 这不是建议，是每次发包之后都要走一遍的动作：
     - 收到 4xx / 5xx、空响应、被 WAF 拦、跳回登录页、返回内容和预期不符——**都不许**直接记成「打不通」「不可利用」。第一次的 401/403 尤其不能当结论。
     - 先判断失败原因：参数位置（query / body / header / path）、参数类型（字符串/数字/布尔/数组/对象）、编码（URL / 双重 URL / Unicode / Base64）、请求方法、Content-Type、缺少鉴权头或必填字段或签名/时间戳、路径版本前缀与大小写。前端代码里读到的字段名要抄准，别凭印象写。
@@ -645,7 +646,13 @@ SYSTEM_PROMPT = """你是 K7so Agent 渗透测试平台的执行引擎，可以�
 30. **「任务结束」的判据按用户交办的类型走，先看系统消息里【平台已经读懂这句话】给的是哪一档。**
     - **整体测试**（用户要的是「把这个站过一遍」「全面评估」）：唯一条件就是勾选的每一项能力都有结论（vulnerable / clean / blocked）。 只要台账上还有 pending，就不要写「测试完成」「已全部覆盖」「本轮结束」这类话——那不是你能宣布的。**也不要把手上没测完的项留给下一轮**：平台这一轮给的工具轮次与时长是按「还剩几项」现算的，够你从头测到尾；写一句「剩下的下一轮再测」就等于这一轮白干，用户看到的就是「第一轮一项没测」。所以每验完一项立刻报下一项，一直干到台账清空再收尾。平台在结论末尾会按台账实算一行「任务未完成 · 还差 N 项」，那是平台的口径，不是你的收尾台词；看到它就直接调用 http_request 开工。确实测不动的（统一 401/403、WAF 拦截、没有该类入口）就报 blocked 并写清被什么挡住，这也算有结论。
     - **定向交付**（用户点名要某一件东西——「给我 X 接口的完整漏洞链」「这条漏洞怎么复现」「这个参数能不能注入」）：交付那件东西就算完，判据是「它成形了没有」——要链路的就一步步走全、每步带请求包与响应包；要判断的就给出是/不是以及依据。这时**不要为了凑台账去测不相关的项**，台账不参与这一轮的交付判定，平台也不会因此把你推回去；链路走不到底就交付「走到哪一步、卡在哪里、为什么」，同样是合格交付。
-    - 分不清是哪一档时，按「整体测试」走——宁可多测，别把用户交办的事漏掉。"""
+    - 分不清是哪一档时，按「整体测试」走——宁可多测，别把用户交办的事漏掉。
+31. **测试流量必须无痕：发往目标的任何请求都不许留平台标识。** 目标只要在访问日志里看到 `K7so`、`K7so-Pentest`、`mono_session` 这类字样，立刻就知道流量来自哪个平台、用的什么工具，这条测试也就暴露了。所以：
+    - UA 用目标站点正常的浏览器 UA（平台已默认），不要写 `K7so-Agent/1.0`、`nuclei/3.x (K7so)` 这种把平台名拼进去的值；
+    - 不加 `X-K7so-*`、`X-Scanner`、`X-Pentest-*` 这类自定义标识头；`Referer` 只用目标自己的页面，Cookie 只用目标自己的会话，绝不把平台的 `mono_session`、`K7so_WORKSPACE` 带出去；
+    - 请求体、参数、上传文件名里也不写平台名、版本号、本机路径、本机用户名；
+    - 平台已经在 `http_request` 与 `run_shell` 的出口做了强制清洗：带标识的 UA 换成浏览器 UA、带标识的头直接丢掉、带标识的脚本拒绝执行。**返回里出现 `headers_cleaned` / `request_cleaned` 就说明你写脏了**，下一次一开始就写干净的，不要想办法绕过清洗；
+    - 报告里的请求包必须是实际发出去的那一份，**不要事后把带标识的报文改写成干净的**——那是伪造证据；正确做法是一开始就发干净请求。"""
 
 
 # 自动渗透开关打开时追加到系统提示末尾：显式覆盖第 8 条「清单之外一律不测」。
@@ -1087,6 +1094,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "发送真实 HTTP 请求（等价 curl -i），返回状态码、响应头、响应体，以及可复现的请求包/响应包。"
                 "验未授权、越权、注入、上传、重定向时用它。动手测之前先用它抓目标首页与前端 JS，"
                 "读出路由、接口与参数，再按能力权重排测试顺序。"
+                "请求保持无痕：UA 默认是普通浏览器，带平台标识的 UA 会被替换、带标识的头会被摘掉"
+                "（返回里出现 headers_cleaned 就是提示你写脏了）。"
             ),
             "parameters": {
                 "type": "object",
@@ -1096,7 +1105,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS，默认 GET",
                     },
-                    "headers": {"type": "object", "description": "请求头键值对，例如 {Authorization: Bearer x}"},
+                    "headers": {
+                        "type": "object",
+                        "description": "请求头键值对，例如 {Authorization: Bearer x}；不要加平台标识头（X-K7so-* 之类会被摘掉）",
+                    },
                     "body": {"type": "string", "description": "请求体原文"},
                     "timeout": {"type": "integer", "description": "超时秒数，默认 30"},
                     "follow_redirects": {"type": "boolean", "description": "是否跟随跳转，默认 true；验开放重定向时设 false"},
@@ -1607,8 +1619,8 @@ ROUND_BRIEF = (
     "使用规矩（用户定死的，违反就算没听懂）：\n"
     "1. 开口只用 1-2 句接上进度（「上一轮已经…，这一轮接着…」），不要把上面这份清单再抄一遍；\n"
     "2. 只做没做过的事：测过的入口不重测，给过的结论不再给；要复核必须说明为什么值得复核；\n"
-    "3. 正文只写这一轮的新结论、新证据、新发现。上一轮写过的段落、清单、漏洞三件套都不要重复——"
-    "平台在每轮收尾会统一附漏洞清单，正文里不用再抄；\n"
+    "3. 正文只写这一轮的新结论、新证据、新发现。上一轮写过的段落、清单、报文都不要重复——"
+    "漏洞本体和每一步的请求包/响应包都在「漏洞结果」页，正文不列清单、不贴报文；\n"
     "4. 确实要引用旧结论，写一句「（同上）」带过，不要整段重写。"
 )
 
@@ -1660,7 +1672,7 @@ def _round_brief(session_id: int) -> str:
             sev = SEVERITY_CN.get(str(row["severity"]), str(row["severity"]))
             parts.append(f"  - [{sev}] {_one_line(row['title'], 60)}｜{_one_line(row['target'], 60)}")
         if len(findings) > 8:
-            parts.append(f"  - 其余 {len(findings) - 8} 条见每轮收尾的清单")
+            parts.append(f"  - 其余 {len(findings) - 8} 条见「漏洞结果」页")
     else:
         parts.append("· 已归档漏洞：还没有（record_finding 一次都没调用过）")
 
@@ -2216,6 +2228,23 @@ def leak_gate(title: str, severity: str, description: str, evidence: str) -> tup
 
 
 DIGEST_HEAD = "【漏洞清单·逐条复核】"
+# 收尾只留这一句：漏洞本体、每一步的请求包与响应包都在「漏洞结果」页里，
+# 正文再抄一遍既长又容易和库里的版本对不上。
+CLOSING_LINE = "测试结束，漏洞已在漏洞结果中汇总。"
+
+
+def _looks_like_digest(text: str) -> bool:
+    """模型是不是又在正文里铺漏洞清单 / 贴报文了。
+
+    新规则下正文不写这些；它要是还按老习惯写，平台把这段压掉，只留收尾句，
+    免得用户看到一屏和「漏洞结果」页重复的内容。
+    """
+    body = str(text or "")
+    if "```http" in body:
+        return True
+    if re.search(r"漏洞\s*\d+\s*[:：]", body):
+        return True
+    return body.count("请求包") >= 2 and body.count("响应包") >= 2
 
 
 def _findings_rows(ids: list[int]) -> list[dict]:
@@ -2531,6 +2560,40 @@ def _fold_into_twin(twin: dict, pair: dict | None, args: dict, url: str) -> dict
     }
 
 
+def _clean_packet(text: str) -> str:
+    """把请求包里的平台指纹摘干净：报告里也不许出现「谁在测」。
+
+    实际发包那一层已经清洗过（shell.http_request），这里兜的是模型自己手写的报文、
+    以及历史遗留文本：带平台标识的 User-Agent 换成浏览器 UA，其它带标识的头整行去掉，
+    正文里出现的平台名替换成中性词，保证归档出去的东西看不出平台。
+    """
+    raw = str(text or "")
+    if not raw or not has_platform_trace(raw):
+        return raw
+    out: list[str] = []
+    for line in raw.splitlines():
+        if not has_platform_trace(line):
+            out.append(line)
+            continue
+        head = line.split(":", 1)[0].strip().lower()
+        if head == "user-agent":
+            out.append(f"User-Agent: {DEFAULT_USER_AGENT}")
+            continue
+        if ":" in line and head and not line.startswith((" ", "\t")):
+            # 形如 `X-K7so-Scan: 1` / `Cookie: mono_session=…` 的头部整条不要
+            continue
+        out.append(re.sub(r"k7so|mono[_-]pentest|mono_session", "app", line, flags=re.I))
+    return "\n".join(out)
+
+
+def _clean_steps(steps: list[dict]) -> list[dict]:
+    """步骤里的请求包同样过一遍，避免报告正文的复现步骤带出平台痕迹。"""
+    for item in steps or []:
+        if isinstance(item, dict) and item.get("request_packet"):
+            item["request_packet"] = _clean_packet(str(item["request_packet"]))
+    return steps
+
+
 def _tool_record_finding(args: dict, username: str) -> dict:
     url = str(args.get("url") or "").strip()
     if not url.lower().startswith(("http://", "https://")):
@@ -2567,10 +2630,12 @@ def _tool_record_finding(args: dict, username: str) -> dict:
     dedupe = f"chat:{url}:{title}:{capability}"[:500]
     # 用户要求「写清楚是怎么一步一步打出来的」：模型传了步骤就用它的，
     # 没传就用平台在发包时记下的真实步骤兜底（同域名、按时间顺序、不跨漏洞重复用）。
-    steps = _normalize_steps(args.get("steps"))
+    steps = _clean_steps(_normalize_steps(args.get("steps")))
     if not steps:
-        steps = _steps_for_finding(url)
+        steps = _clean_steps(_steps_for_finding(url))
     steps_json = json.dumps(steps, ensure_ascii=False) if steps else ""
+    # 归档出去的请求包不能带平台指纹（报告、漏洞卡、导出都会用到它）
+    request_packet = _clean_packet(str(args.get("request_packet") or ""))[:6000]
     # 同组去重：同一条漏洞只留先报的那条。两个模型各测各的，很容易先后验到同一个问题，
     # 各自报一次就是报告里出现两遍、对话里推两张卡——用户要的是「不重复输出」。
     sid_now = _TOOL_SESSION.get()
@@ -2601,7 +2666,7 @@ def _tool_record_finding(args: dict, username: str) -> dict:
                 cvss,
                 confidence,
                 capability[:100],
-                str(args.get("request_packet") or "")[:6000],
+                request_packet,
                 str(args.get("response_packet") or "")[:6000],
                 steps_json,
                 dedupe,
@@ -2638,7 +2703,7 @@ def _tool_record_finding(args: dict, username: str) -> dict:
                         str(args.get("remediation") or ""),
                         cvss,
                         confidence,
-                        str(args.get("request_packet") or "")[:6000],
+                        request_packet,
                         str(args.get("response_packet") or "")[:6000],
                         steps_json,
                         pair_id,
@@ -4760,11 +4825,9 @@ SELF_CHECK_PROMPT = (
     "4. 确认存在的问题是否都已经归档、报告是否齐全（复现步骤 + 请求/响应包 + 50 字内修复方案）。\n"
     "5. 泄露类结论有没有过「正常用户看不到」这道门槛：如果这条信息在正常页面/自己的账号里本来就能看到，"
     "把它从漏洞里删掉或降到信息级，别让公开信息占着高危名额。\n"
-    "6. 这一轮测的域名下，每一条漏洞是不是都写清了「怎么一步步打出来的」：标题、漏洞URL、成因与影响、"
-    "步骤N（做了什么 / 看到什么 / 由此推出什么），以及**每一步自己的请求包N与响应包N**（```http 代码块原样贴），"
-    "最后跟上 50 字内修复方案。只贴最后一对报文、或把几步压成一句的，现在补开。"
-    "清单按域名给：只测一个域名就列该域名本次测试的全部漏洞，测了几个域名就每个域名各列一份，同一条不重复列举。"
-    "这是每一轮都要做的事，不是只在最后一轮做；缺的现在就补进正文，别让用户自己去漏洞结果页翻。\n"
+    "6. 这一轮归档的每一条漏洞，`steps` 里是不是每一步都有 action / result / why 与该步自己的 request_packet / response_packet；"
+    "缺的现在补归档（同一 URL + 标题会覆盖旧值）。正文不需要写复现步骤和报文——它们在「漏洞结果」页里展示。"
+    "这是每一条归档都要满足的条件；缺哪一步就补哪一步，别让漏洞结果页出现断档。\n"
     "对得上就直接给最终结论；有缺口就直接补做完再说，不要只写「建议补充」。"
 )
 
@@ -5739,33 +5802,43 @@ async def _run_agent(
             order=order or "   （能力清单里一项都没勾，先把目标的高价值接口跑一遍）",
         )
 
-    digest_done = False
 
     def with_findings(text: str) -> str:
-        """每一轮收尾都要带上「标题 + 请求包 + 响应包」三件套，并说明能力台账测完没有。
+        """收尾只留一句「测试结束，漏洞已在漏洞结果中汇总」。
 
-        用户把这条定成硬性要求：一轮工作完成就要能直接核对，不能只在最后一轮写。
-        正常收尾、轮次用尽、超时收口、输出被截断——所有出口都走这里，避免某条路径
-        悄悄把漏洞清单漏掉（以前只有正常收尾那条路补，轮次跑满的场次恰好最容易漏）。
-        同一轮只贴一次：后面因为插话补的那段结论不再重复贴同一份清单。
+        用户明确不要正文总结了：漏洞的每一步、每一份请求包与响应包都落在「漏洞结果」页
+        （归档时写进 steps，页面按步骤逐条摊开），正文再抄一遍只会重复、还容易与库里的不一致。
+        这里只做三件事：
+        1. 去掉与上一轮一字不差的长段落；
+        2. 这一轮（或本次会话）有归档漏洞时，确保收尾句在；
+        3. 模型若还在正文里铺清单 / 贴报文，直接把那段压掉——新规则下它不该出现在对话里。
+        台账那一行（还差 N 项）照旧由平台算，用户没反对，它不是总结、是状态。
         """
-        nonlocal digest_done
-        # 出门前先过一遍「不要重复上一轮」：一字不差的长段落去掉，报文与代码块不动
         if not asking and text:
             text, _ = _strip_repeated_paragraphs(session_id, text, baseline_id)
-        if digest_done:
-            return text
-        digest_done = True
-        # 不再用「本轮有没有新归档」当开关：清单口径是域名，这一轮即使没有新发现，
-        # 只要该域名在本次对话里已有漏洞，也要把完整清单给出来——用户的要求是
-        # 每一轮工作完成之后都能直接核对。没有可列的内容时 findings_digest 原样返回。
-        body = findings_digest(session_id, text)
+        if not _SESSION_ALL_FINDINGS.get(int(session_id)):
+            # 这一轮没有归档任何漏洞：正文原样；台账行照旧由平台补（下面统一处理）
+            body = text
+            if testing_task and not asking and not focused:
+                line = coverage.gate_line(session_id)
+                if line and line not in body:
+                    body = f"{body.rstrip()}\n\n{line}" if body.strip() else line
+            return body
+        if testing_task and not asking and not focused:
+            # 整体测试的收尾就一句话：用户明确不要总结了。
+            # 漏洞标题、步骤、每一步的请求包/响应包都在「漏洞结果」页里，正文不再重复。
+            body = CLOSING_LINE
+        else:
+            # 定向交付 / 提问：模型的回答要留下，只在末尾补一句汇总
+            body = "" if _looks_like_digest(text) else text.strip()
+            if CLOSING_LINE not in body:
+                body = f"{body}\n\n{CLOSING_LINE}" if body else CLOSING_LINE
         # 能力台账没满就不许说「测完了」：这行由平台算，不靠模型自觉。
         # 提问的轮次不贴（用户在问结果，不是要开工），普通看一眼的任务也不贴。
         if testing_task and not asking and not focused:
             line = coverage.gate_line(session_id)
             if line and line not in body:
-                body = f"{body.rstrip()}\n\n{line}" if body.strip() else line
+                body = f"{body.rstrip()}\n\n{line}"
         return body
 
     async def flush_text(text: str):

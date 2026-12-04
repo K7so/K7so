@@ -948,6 +948,28 @@ body.chat-page .topbar { display: none; }
 }
 .detail-section pre.packet { max-height: 240px; overflow: auto; }
 
+/* 一条漏洞打了好几步：每一步自成一块，紧跟该步自己的请求包与响应包，复现过程不会被截成一段 */
+.step-block {
+  margin-top: 14px;
+  padding: 12px 14px 6px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .018);
+}
+.step-head { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.step-no {
+  flex: none; font-family: var(--mono); font-size: 9.5px; letter-spacing: .1em;
+  color: var(--accent); border: 1px solid currentColor; border-radius: 3px; padding: 1px 5px;
+}
+.step-meta { margin-top: 8px; }
+.step-meta label {
+  display: block; font-family: var(--mono); font-size: 9px; letter-spacing: .12em;
+  color: var(--dim); margin-bottom: 4px;
+}
+.step-meta p { margin: 0; font-size: 12px; color: var(--text); opacity: .86; }
+.step-block .detail-section { margin-top: 12px; }
+
 /* ---------- findings list ---------- */
 /* 以域名为单位：一行一个站点，展开才看这家下面的具体漏洞，不再是一长串平铺 */
 .domain-group { border-bottom: 1px solid var(--line); }

@@ -1595,15 +1595,23 @@ def test_memory_loading_plain() -> None:
 
 
 async def test_findings_digest_written_out() -> None:
-    """收尾必须在控制台把每个漏洞的标题、请求包、响应包摊开写出来。
+    """收尾只留一句话，清单与报文全部落到「漏洞结果」页。
 
-    模型只说一句「已归档」时，平台要自己把三条东西补齐——用户不该为了
-    核对一条漏洞再去翻另一个页面。
+    用户明确要求：「不需要最后的总结了，只需要告诉我测试结束，漏洞已在漏洞结果中汇总。」
+    所以对话正文不再铺漏洞清单、不再贴请求包/响应包；归档时 steps 必须齐全，
+    页面上每条漏洞的每一步都有自己的请求包与响应包。
     """
     sid = new_session("digest")
     say(sid, "看一下 https://shop.example.com 的订单接口有没有越权读取")
     packet = "GET /api/order/9001 HTTP/1.1\nHost: shop.example.com\nCookie: sid=me"
     body = 'HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"orderId":9001,"phone":"138****"}'
+    step2 = {
+        "action": "换成别人的 orderId 再取一次",
+        "result": "仍然返回了他人订单",
+        "why": "说明接口没校验归属",
+        "request_packet": "GET /api/order/9002 HTTP/1.1\nHost: shop.example.com",
+        "response_packet": 'HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"orderId":9002}',
+    }
     events = await run(
         [
             tool_call(
@@ -1615,10 +1623,20 @@ async def test_findings_digest_written_out() -> None:
                     "description": "普通用户改 orderId 可读他人订单，正常页面只展示自己的",
                     "request_packet": packet,
                     "response_packet": body,
+                    "steps": [
+                        {
+                            "action": "匿名直接取 9001",
+                            "result": "200 返回订单",
+                            "why": "不需要登录",
+                            "request_packet": packet,
+                            "response_packet": body,
+                        },
+                        step2,
+                    ],
                 },
                 call_id="c1",
             ),
-            reply("结论：已确认订单越权，漏洞已归档到漏洞结果。"),
+            reply("结论：已确认订单越权，漏洞已归档。"),
         ],
         sid,
     )
@@ -1626,18 +1644,34 @@ async def test_findings_digest_written_out() -> None:
     for item in find(events, "message"):
         if item.get("role") == "assistant":
             final = str(item.get("content") or "")
-    check("收尾结论补上了漏洞清单", "【漏洞清单·逐条复核】" in final, final[:200])
-    check("清单里有标题", "订单越权导致信息泄露" in final)
-    check("清单里有请求包原文", "GET /api/order/9001 HTTP/1.1" in final and "Host: shop.example.com" in final)
-    check("清单里有响应包原文", '"orderId":9001' in final)
-    check("报文用代码块包着", final.count("```http") == 2, str(final.count("```http")))
+    check("收尾只说一句汇总", agent.CLOSING_LINE in final, final[:200])
+    check("正文不再铺漏洞清单", "【漏洞清单" not in final and "漏洞1" not in final, final[:200])
+    check("正文不贴请求包", "GET /api/order/9001" not in final, final[:200])
+    check("正文不贴响应包", '"orderId":9001' not in final, final[:200])
+    with db() as conn:
+        row = conn.execute(
+            "SELECT request_packet, steps FROM findings WHERE source='ai-agent' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    steps = json.loads(row["steps"] or "[]")
+    check("归档里保住了每一步", len(steps) == 2, str(len(steps)))
+    check(
+        "第一步有自己的请求包",
+        steps[0]["request_packet"].startswith("GET /api/order/9001"),
+        str(steps[0])[:160],
+    )
+    check(
+        "第二步有自己的响应包",
+        steps[1]["response_packet"].startswith("HTTP/1.1 200"),
+        str(steps[1])[:160],
+    )
 
-    # 模型自己写全了：不重复追一遍
-    sid2 = new_session("digest-full")
+    # 模型若还按老习惯铺清单贴报文，平台把那段压掉，只留收尾句
+    sid2 = new_session("digest-old-style")
     say(sid2, "看一下 https://shop.example.com 的订单接口有没有越权读取")
-    full = (
+    crowded = (
         "结论：订单越权导致信息泄露（高危）。\n\n"
-        f"请求包：\n```http\n{packet}\n```\n\n响应包：\n```http\n{body}\n```"
+        "请求包：\n```http\nGET /api/order/9001 HTTP/1.1\n```\n\n"
+        "响应包：\n```http\nHTTP/1.1 200 OK\n```"
     )
     events2 = await run(
         [
@@ -1653,7 +1687,7 @@ async def test_findings_digest_written_out() -> None:
                 },
                 call_id="c1",
             ),
-            reply(full),
+            reply(crowded),
         ],
         sid2,
     )
@@ -1661,14 +1695,14 @@ async def test_findings_digest_written_out() -> None:
     for item in find(events2, "message"):
         if item.get("role") == "assistant":
             final2 = str(item.get("content") or "")
-    check("自己写全了就不重复追一遍", "【漏洞清单·逐条复核】" not in final2, final2[:160])
+    check("老习惯的长清单被压成收尾句", final2.strip() == agent.CLOSING_LINE, final2[:200])
 
 
 async def test_digest_on_every_round_exit() -> None:
-    """每一轮工作完成都要摊开三件套——轮次跑满被迫收口的那条路也不能漏。
+    """轮次跑满被迫收口时，同样只给一句汇总，不再补清单。
 
-    真实场景里一轮常常是把 50 个工具轮次用完才收口；以前只有「正常收尾」那条路
-    会补清单，轮次跑满的场次恰好最容易漏，用户拿到的就是一句「已归档」。
+    真实场景里一轮常常是把工具轮次用完才收口；这条路径与正常收尾一样，
+    正文都只留「测试结束，漏洞已在漏洞结果中汇总。」。
     """
     sid = new_session("digest-budget")
     say(sid, "看一下 https://shop.example.com 的订单接口有没有越权读取")
@@ -1703,43 +1737,40 @@ async def test_digest_on_every_round_exit() -> None:
     for item in find(events, "message"):
         if item.get("role") == "assistant":
             final = str(item.get("content") or "")
-    check("轮次跑满收口也带上漏洞清单", "【漏洞清单·逐条复核】" in final, final[:200])
-    check("轮次跑满收口带标题", "订单越权导致信息泄露" in final)
-    check("轮次跑满收口带请求包", "GET /api/order/9001 HTTP/1.1" in final)
-    check("轮次跑满收口带响应包", '"orderId":9001' in final)
+    check("轮次跑满也给出收尾句", agent.CLOSING_LINE in final, final[:200])
+    check(
+        "轮次跑满不铺清单也不贴报文",
+        "【漏洞清单" not in final and "GET /api/order/9001" not in final,
+        final[:200],
+    )
     check("清单只算这一轮（跑完就清）", sid not in agent._SESSION_FINDINGS)
 
 
 async def test_digest_per_domain_scope() -> None:
-    """清单按域名给，不按轮给：同一个域名要列全，同一条不重复列举。
+    """多轮、多域名：每轮正文都只有一句汇总，漏洞在库里按条累计、不丢不重。
 
-    用户定死的口径：这一轮测的是一个域名，就列该域名在本次测试里出现过的所有漏洞；
-    这一轮测了几个域名，就每个域名各列一份。所以第二轮要能看到第一轮同域名的漏洞，
-    换域名之后只列新域名，不能把旧域名的漏洞混进来。
+    以前清单按域名铺在正文里；现在正文不铺，但归档一条都不能少——
+    「漏洞结果」页读的就是库，这里是那条链路的回归。
     """
     sid = new_session("digest-per-domain")
     say(sid, "先测 https://shop.example.com 的订单接口")
 
-    def archived(call_id: str, url: str, title: str, status: str = "200 OK") -> tuple[dict, str, str]:
+    def archived(call_id: str, url: str, title: str, status: str = "200 OK") -> dict:
         parts = url.split("/", 3)
         path = "/" + (parts[3] if len(parts) > 3 else "")
         packet = f"GET {path} HTTP/1.1\nHost: {parts[2]}"
         body = f"HTTP/1.1 {status}\nContent-Type: application/json\n\n{{\"path\":\"{path}\"}}"
-        return (
-            tool_call(
-                "record_finding",
-                {
-                    "url": url,
-                    "title": title,
-                    "severity": "high",
-                    "description": "普通用户可读他人数据，正常页面只展示自己的",
-                    "request_packet": packet,
-                    "response_packet": body,
-                },
-                call_id=call_id,
-            ),
-            packet,
-            body,
+        return tool_call(
+            "record_finding",
+            {
+                "url": url,
+                "title": title,
+                "severity": "high",
+                "description": "普通用户可读他人数据，正常页面只展示自己的",
+                "request_packet": packet,
+                "response_packet": body,
+            },
+            call_id=call_id,
         )
 
     def final_text(events: list[dict]) -> str:
@@ -1749,55 +1780,62 @@ async def test_digest_per_domain_scope() -> None:
                 text = str(item.get("content") or "")
         return text
 
-    a_call, a_req, _ = archived("r1", "https://shop.example.com/api/order/9001", "订单越权导致信息泄露")
-    b_call, b_req, _ = archived(
-        "r2", "https://shop.example.com/api/user/88", "用户资料越权读取", "201 Created"
+    text1 = final_text(
+        await run(
+            [
+                archived("r1", "https://shop.example.com/api/order/9001", "订单越权导致信息泄露"),
+                archived("r2", "https://shop.example.com/api/user/88", "用户资料越权读取", "201 Created"),
+                reply("第一轮结论：已归档。"),
+                reply("自检完毕，没有遗漏。"),
+            ],
+            sid,
+        )
     )
-    text1 = final_text(await run([a_call, b_call, reply("第一轮结论：已归档。")], sid))
-    check(
-        "第一轮列全了该域名当轮的漏洞",
-        "订单越权导致信息泄露" in text1 and "用户资料越权读取" in text1 and a_req in text1 and b_req in text1,
-        text1[:200],
-    )
-    check("第一轮按域名分组", "域名 shop.example.com（2 条）" in text1, text1[:240])
+    check("第一轮只给收尾句", agent.CLOSING_LINE in text1, text1[:200])
 
-    # 第二轮继续测同一个域名：清单要把该域名本次测试的全部漏洞列全，不只这一轮新发现的
-    c_call, c_req, _ = archived("r3", "https://shop.example.com/api/admin/1", "后台接口未授权访问")
-    text2 = final_text(await run([c_call, reply("第二轮结论：已归档。")], sid))
-    check(
-        "第二轮把同域名前几轮的漏洞也列全了",
-        all(t in text2 for t in ("订单越权导致信息泄露", "用户资料越权读取", "后台接口未授权访问")),
-        text2[:240],
+    text2 = final_text(
+        await run(
+            [archived("r3", "https://shop.example.com/api/admin/1", "后台接口未授权访问"), reply("第二轮结论：已归档。")],
+            sid,
+        )
     )
-    check("第二轮带上了前几轮的请求包", a_req in text2 and c_req in text2, text2[:240])
-    check("同一条漏洞只列一次", text2.count("订单越权导致信息泄露") == 1, str(text2.count("订单越权导致信息泄露")))
-    check("第二轮清单条数是该域名累计 3 条", "域名 shop.example.com（3 条）" in text2, text2[:240])
-    check("标出本轮新增的那条", "后台接口未授权访问" in text2 and "（本轮新增）" in text2, text2[:240])
+    check("第二轮也只给收尾句", agent.CLOSING_LINE in text2, text2[:200])
+    check("第二轮不重复贴前几轮报文", "GET /api/order/9001" not in text2, text2[:200])
 
-    # 换一个域名测：只列这一轮测的域名，旧域名的漏洞不混进来
-    d_call, _, _ = archived("r4", "https://api.other.com/api/user/1", "另一个域名的越权")
-    text3 = final_text(await run([d_call, reply("第三轮结论：已归档。")], sid))
-    check(
-        "换域名后只列这一轮测的域名",
-        "另一个域名的越权" in text3 and "订单越权导致信息泄露" not in text3,
-        text3[:240],
+    text3 = final_text(
+        await run(
+            [archived("r4", "https://api.other.com/api/user/1", "另一个域名的越权"), reply("第三轮结论：已归档。")],
+            sid,
+        )
     )
-    check("换域名后分组只算该域名", "域名 api.other.com（1 条）" in text3, text3[:240])
+    check("换域名仍然只给收尾句", agent.CLOSING_LINE in text3, text3[:200])
 
-    # 一轮里测两个域名：每个域名各列一份
-    e_call, _, _ = archived("r5", "https://shop.example.com/api/export", "导出接口未授权")
-    f_call, _, _ = archived("r6", "https://api.other.com/api/pay", "支付回调越权")
-    text4 = final_text(await run([e_call, f_call, reply("第四轮结论：已归档。")], sid))
-    check(
-        "多域名一轮各列一份",
-        "域名 shop.example.com（4 条）" in text4 and "域名 api.other.com（2 条）" in text4,
-        text4[:300],
+    text4 = final_text(
+        await run(
+            [
+                archived("r5", "https://shop.example.com/api/export", "导出接口未授权"),
+                archived("r6", "https://api.other.com/api/pay", "支付回调越权"),
+                reply("第四轮结论：已归档。"),
+                reply("自检完毕，没有遗漏。"),
+            ],
+            sid,
+        )
     )
-    check(
-        "多域名清单覆盖两边",
-        "导出接口未授权" in text4 and "支付回调越权" in text4,
-        text4[:300],
+    check("一轮多个域名也只给收尾句", agent.CLOSING_LINE in text4, text4[:200])
+    titles = (
+        "订单越权导致信息泄露",
+        "用户资料越权读取",
+        "后台接口未授权访问",
+        "另一个域名的越权",
+        "导出接口未授权",
+        "支付回调越权",
     )
+    with db() as conn:
+        marks = ",".join("?" * len(titles))
+        total = conn.execute(
+            f"SELECT COUNT(*) AS c FROM findings WHERE source='ai-agent' AND title IN ({marks})", titles
+        ).fetchone()["c"]
+    check("六条漏洞都在库里（页面读得到）", int(total) == 6, f"{total} 条")
 
 
 async def test_digest_dedupe() -> None:
@@ -1969,8 +2007,8 @@ async def test_packet_gap_is_flagged() -> None:
         result = await agent.dispatch_tool(
             "record_finding",
             {
-                "url": "https://shop.example.com/api/order/9001",
-                "title": "订单越权导致信息泄露",
+                "url": "https://gap.example.com/api/order/9001",
+                "title": "缺报文示例漏洞",
                 "severity": "high",
                 "description": "普通用户改 orderId 可读他人订单，正常页面只展示自己的",
             },
@@ -2421,7 +2459,7 @@ async def test_coverage_blocks_finish() -> None:
         for index in range(10)
     ]
     batch = {"message": {"role": "assistant", "content": "", "tool_calls": calls}, "finish_reason": "tool_calls"}
-    script = [batch] + [reply("泄露：没看到；权限：没越权；危害：没有可写入的口。") for _ in range(12)]
+    script = [batch] + [reply("泄露：没看到；权限：没越权；危害：没有可写入的口。") for _ in range(30)]
     try:
         events = await run(script, sid)
 
