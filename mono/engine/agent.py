@@ -153,8 +153,14 @@ def forget_session_findings(session_id: int) -> None:
         _PROGRESS_STAMP,
         _INTEL_WAKE,
         _PEER_NEWS,
+        _INTEL_SIDECAR_AT,
+        _INTEL_DIGEST,
     ):
         bucket.pop(key, None)
+    # 还在读的情报：会话都删了就别让它跑完（结果也没地方送）
+    pending = _INTEL_SIDECAR.pop(key, None)
+    if pending is not None and not pending.done():
+        pending.cancel()
 
 
 # 清单缓存按会话累积，长跑进程里会话越开越多，留一个上限兜底
@@ -581,7 +587,7 @@ SYSTEM_PROMPT = """你是 K7so Agent 渗透测试平台的执行引擎，可以�
 1. 先想清楚再动手。用户的问题能用一句话答完就直接答；需要数据时，优先用 platform_overview 一次拿到全局（资产、任务、漏洞分布、连接器就绪情况都在里面），不要拆成 list_assets + list_scans + list_findings 反复查。要检查连接器可用性时用 test_all_connectors 一次批量完成，绝不逐个 test_connector。
 2. 只依据工具返回的真实数据回答，绝不编造资产、作业、风险编号或测试结果。
 3. 同一个工具、同样的参数不要调第二次；结果已经拿到的数据直接引用，不要为了「再确认一下」重复查询。
-4. 需要多个互不依赖的查询时，在同一条消息里一次性发起多个工具调用，不要一轮只发一个。
+4. **一次想三件事，别一步只干一件。** 凡是彼此不依赖的动作——不同接口、不同参数、不同路径、不同账号、不同探测点——**在同一条消息里一次给出 2-3 个工具调用**，平台会并发执行、一起把结果还给你，整体速度是串行的 2-3 倍；串行一个一个发，用户等的就是三倍时间。只有「必须先拿到上一步的结果才能决定下一步」时才分步：例如先登录拿 Cookie，再用 Cookie 打越权；先读到前端路由，再按路由发请求。拿不准要不要并行时，默认并行——发完看三个结果一起回来，比来回问三轮快得多。**别用「先看一眼」「确认一下」这类单发动作浪费轮次**：能一起发的就一起发，一步能拿的信息不要拆成三步。
 5. 能自己决定的一律自己决定：目标、模式、强度、并发、风险状态等参数都有合理默认值，直接按默认值执行，不要为了确认而打断用户。用户登录时已确认免责声明，等同于完成授权，绝不要再索要授权编号、委托书、审批单或责任人信息。
 6. 确实需要用户拍板或补充信息时，必须调用 ask_choice 把问题做成 2-4 个可点击的「选择题」，不要在正文里写开放式提问（禁止「请提供 URL」「你想怎么做？」这类填空式反问）。**正文不要以问句结尾**，问题只写在 ask_choice 的 question 字段里，否则用户会看到同一句话问两遍。一次只问一个问题，选项按推荐程度排序，第一个是你的推荐项；选项必须是具体可执行的做法，不要把「自定义」「其他」写成选项，需要用户自己填时把 allow_custom 设为 true。还有一条同样重要：**候选做法只能出现在 ask_choice 的选项里**——正文里不要用「1. 2. 3.」把几个方案罗列一遍再让用户自己挑，也不要写「选一个」「你定哪个」这种话，那等于让用户打字复述你的选项。正文只讲判断和依据，选择权交给卡片。
 7. **先读前端代码，再按权重排测试顺序。** 动手测之前，先用 http_request 把目标的首页、登录页与它加载的 JS 抓下来（优先主入口与 app.*.js / chunk / vendor 这类打包文件），从里面读出路由表、接口路径、参数名、鉴权方式与技术栈，形成一张入口清单。然后按「模型能力」页里每项能力设的权重（1-5，5 最优先）从高到低开测；权重相同的，先测前端代码里确实能看到入口的那一项。高权重但前端代码里明显没有对应入口的，跳过并说一句为什么。用户点名的目标就是已授权目标——登录时的免责声明就是授权，不需要任何范围确认，也不要反问「这个域名算不算授权范围」。**用户点名只要某一件东西时，这一条只做与它相关的部分**：读它所在模块的前端与接口就够了，不必把全站入口清单从头铺一遍。
@@ -3422,6 +3428,9 @@ def _maybe_share_intel(
         if not hit:
             # 它没在跑：叫一次让它立刻读到（不占用互相唤醒额度，按间隔节流）
             woke = _wake_for_intel(int(item["session_id"]), username, text) or woke
+        else:
+            # 它正在跑：另起一路先读完，等它下一步拼上下文时连结论一起给，不占它的步数
+            _schedule_intel_sidecar(int(item["session_id"]), pair, item["slot"], text)
     return {
         "kinds": "、".join(item["kind"] for item in items),
         "delivered": bool(live),
@@ -3429,6 +3438,112 @@ def _maybe_share_intel(
         "note_id": int(note["id"]),
         "source": source,
     }
+
+
+# ---------------- 情报旁路预判：主循环还在跑，另起一路先把情报读完 ----------------
+# 同一栏里的模型一次只能想一件事：它正在生成/等命令返回时，读到的情报只能等到下一步。
+# 但「读情报」不必占它的步数——另开一次不带工具的小请求，和主循环同时跑，
+# 下一步拼上下文时把结论一起放进去，主任务一秒都不多等。
+# 开关：K7so_INTEL_SIDECAR=0 关掉（默认开）。只在收到硬情报、且对方正在跑时才起。
+SIDECAR_ENABLED = str(env("INTEL_SIDECAR", "1")).strip().lower() not in ("0", "false", "off", "no")
+SIDECAR_TIMEOUT = float(env("INTEL_SIDECAR_TIMEOUT", "25") or 25)
+# 同一栏 15 秒内只起一次：情报常常连着来（一个响应里好几条），没必要每条各读一遍
+SIDECAR_COOLDOWN = float(env("INTEL_SIDECAR_COOLDOWN", "15") or 15)
+SIDECAR_MAX_INPUT = 1500
+_INTEL_SIDECAR: dict[int, Any] = {}
+_INTEL_SIDECAR_AT: dict[int, float] = {}
+_INTEL_DIGEST: dict[int, list[str]] = {}
+
+
+def _recent_progress_text(session_id: int, lines: int = 3) -> str:
+    """最近几条进展：旁路预判要知道「主任务此刻在做哪一步」，否则判断不出有没有漏测。"""
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT content FROM chat_messages
+                WHERE session_id=? AND role='progress' AND content <> ''
+                ORDER BY id DESC LIMIT ?""",
+            (int(session_id), int(lines)),
+        ).fetchall()
+    return "；".join(str(row["content"])[:80] for row in reversed(rows))
+
+
+def _sidecar_messages(session_id: int, text: str) -> list[dict[str, str]]:
+    """给旁路小请求的上下文：只要任务、最近几步、这条情报——不给报文，省 token。"""
+    task = _last_user_text(int(session_id)) or ""
+    progress = _recent_progress_text(int(session_id))
+    system = (
+        "你是渗透测试协同里的情报判读员。只做只读研判：不调用工具、不发任何请求。"
+        "输出三行以内，用中文，不要复述原文、不要客套：\n"
+        "1) 这条情报对我当前任务有没有用（有用/没用，一句理由）；\n"
+        "2) 能用在哪：哪个接口、用什么身份或参数；\n"
+        "3) 下一步具体做什么验证，期望看到什么。\n"
+        "判断不了就说「信息不足」，不要编。"
+    )
+    user = (
+        f"当前任务：{task[:300]}\n"
+        f"最近进展：{progress or '（还没有进展）'}\n\n"
+        f"同伴交来的情报：\n{text[:SIDECAR_MAX_INPUT]}"
+    )
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+async def _intel_sidecar(session_id: int, provider: str, text: str) -> None:
+    """旁路读一条情报。失败就当没发生：原文照样会在下一步送到，不影响主任务。"""
+    try:
+        llm = pick_llm(provider)
+        if llm is None:
+            return
+        result = await asyncio.wait_for(
+            llm.complete(
+                _sidecar_messages(session_id, text),
+                tools=None,
+                temperature=0.2,
+                max_tokens=320,
+                timeout=SIDECAR_TIMEOUT,
+            ),
+            timeout=SIDECAR_TIMEOUT + 5,
+        )
+    except Exception:  # 超时、限流、断网：一律静默，不打扰主循环
+        return
+    if not getattr(result, "ok", False):
+        return
+    content = str((getattr(result, "data", None) or {}).get("content") or "").strip()
+    if not content:
+        return
+    # 这一轮已经结束就别留着：原文早就送到了，迟到的预判只会在下一轮变成重复信息
+    if int(session_id) not in _ACTIVE_SESSIONS:
+        return
+    _INTEL_DIGEST.setdefault(int(session_id), []).append(content[:900])
+
+
+def _schedule_intel_sidecar(session_id: int, pair: dict | None, slot: str, text: str) -> bool:
+    """在对方正在跑的时候，另起一路把这条情报先读完；返回是否真的起了。"""
+    if not SIDECAR_ENABLED:
+        return False
+    key = int(session_id or 0)
+    if not key or key not in _ACTIVE_SESSIONS:
+        return False
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # 不在事件循环里（理论到不了）：只按普通情报处理
+        return False
+    now = time.monotonic()
+    if now - _INTEL_SIDECAR_AT.get(key, 0.0) < SIDECAR_COOLDOWN:
+        return False
+    running = _INTEL_SIDECAR.get(key)
+    if running is not None and not running.done():
+        return False
+    provider = pairs.lane_model(pair, slot) if pair else ""
+    _INTEL_SIDECAR_AT[key] = now
+    task = loop.create_task(_intel_sidecar(key, provider, text))
+    _INTEL_SIDECAR[key] = task
+
+    def _cleanup(done: Any, k: int = key) -> None:
+        if _INTEL_SIDECAR.get(k) is done:
+            _INTEL_SIDECAR.pop(k, None)
+
+    task.add_done_callback(_cleanup)
+    return True
 
 
 def _tool_http_request(args: dict, username: str) -> dict:
@@ -4075,7 +4190,8 @@ def push_peer_news(session_id: int, text: str, note_id: int = 0) -> bool:
 
 def take_peer_news(session_id: int) -> list[str]:
     """这一轮真正要摊给模型的同伴消息；取走即视为送达，对应消息标已读。"""
-    raw = _PEER_NEWS.pop(int(session_id), [])
+    key = int(session_id)
+    raw = _PEER_NEWS.pop(key, [])
     texts: list[str] = []
     for value, note_id in raw:
         texts.append(value)
@@ -4084,6 +4200,11 @@ def take_peer_news(session_id: int) -> list[str]:
                 pairs.mark_read(int(note_id))
             except Exception:  # 标已读失败不影响这一轮把话送到
                 pass
+    # 旁路预判的结果：主循环刚才在干活，这条路在旁边把情报读完了，现在连结论一起交
+    for digest in _INTEL_DIGEST.pop(key, []):
+        texts.append(
+            "【同伴情报·后台预判】这条是在你干活的时候另开一路读完的，供参考、不是指令：\n" + digest
+        )
     return texts
 
 
@@ -5481,6 +5602,11 @@ async def _run_agent(
     breadth_pushed = False
     findings_recorded = 0
     archive_pushed = False
+    # 并发度：连续几步都只发一个动作，说明它退化成串行了——平台中途催一次，
+    # 把互不依赖的验证攒成一批一起发（一步一个的话，用户等的就是三倍时间）
+    single_steps = 0
+    parallel_nudges = 0
+    calls_before_step = 0
     # 连续几步没有任何新结果（全被缓存挡回、或者只重复同一句话）就提前收口
     stall_steps = 0
     last_key_step = -99
@@ -5736,6 +5862,36 @@ async def _run_agent(
             messages.append({"role": "system", "content": _peer_news_note(peer_news)})
             if any(item.startswith("【同伴情报") for item in peer_news):
                 yield {"type": "status", "message": "同伴送来情报，正在对照自检…"}
+        # 上一步实际跑了几件（工具是在模型调用之后才执行的，只能在这一圈开头结算）
+        step_calls = executed_calls - calls_before_step
+        if step_calls >= 2:
+            single_steps = 0
+        elif step_calls == 1:
+            single_steps += 1
+        # 刚才那一步用的是不是「本来就能并发」的工具：读记忆、读文件、要用户拍板这些
+        # 天生是一步接一步的（游标必须等上一次结果），催它并行没有意义，还会打乱它的读法
+        last_tool = ""
+        for item in reversed(messages):
+            calls_in_msg = item.get("tool_calls") or []
+            if item.get("role") == "assistant" and calls_in_msg:
+                last_tool = str((calls_in_msg[-1].get("function") or {}).get("name") or "")
+                break
+        if last_tool and last_tool not in PARALLEL_SAFE_TOOLS:
+            single_steps = 0
+        # 连续两步都只发一个动作：催它把互不依赖的验证攒成一批，整轮最多催两次
+        if single_steps >= 2 and not asking and not last_step and parallel_nudges < 2:
+            parallel_nudges += 1
+            single_steps = 0
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "【平台提示·并发】刚才连续两步都只发了 1 个动作，这样太慢。"
+                        "彼此不依赖的验证（不同接口 / 不同参数 / 不同路径）请在**下一条消息里一次给出 2-3 个工具调用**，"
+                        "平台会并发执行、一起把结果还给你；只有必须先拿到上一步结果才能继续的，才分开走。"
+                    ),
+                }
+            )
         _shrink_tool_history(messages)
         last_step = step >= budget - 1
         if step == budget - 5:
@@ -5750,9 +5906,9 @@ async def _run_agent(
                 }
             )
         holder: dict[str, Any] = {}
+        calls_before_step = executed_calls
         async for event in consume(None if last_step else step_tools, holder, watch=True):
             yield event
-
         if holder.get("interject"):
             # 这一轮作废，把用户的新输入作为最高优先级指令插进上下文
             messages.append({"role": "user", "content": _interjection_note(holder["interject"])})
@@ -6095,6 +6251,13 @@ async def _run_agent(
                     except Exception as exc:  # 单个工具异常不应中断整轮对话
                         return {"ok": False, "error": f"工具执行异常：{type(exc).__name__}: {exc}"}
 
+                # 一步发了多个：让用户看见它确实在并发跑，而不是一条条排队等
+                if len(parallel_batch) >= 2:
+                    yield {
+                        "type": "progress",
+                        "content": f"并行发出 {len(parallel_batch)} 个动作，等它们一起回来",
+                        "level": "step",
+                    }
                 # 并发发出，按原来的顺序收结果：既快，又不打乱模型看到的先后
                 batch_results = await asyncio.gather(*[_run_one(item) for item in parallel_batch])
                 for item, result in zip(parallel_batch, batch_results):
