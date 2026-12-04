@@ -148,6 +148,11 @@ def forget_session_findings(session_id: int) -> None:
         _SESSION_DOMAINS,
         _SESSION_STEPS,
         _SESSION_HINTS_READ,
+        # 去重窗口和唤醒节流也按会话记：不删就越攒越多（一个会话一条，长跑进程里很可观）
+        _PROGRESS_RECENT,
+        _PROGRESS_STAMP,
+        _INTEL_WAKE,
+        _PEER_NEWS,
     ):
         bucket.pop(key, None)
 
@@ -2609,10 +2614,17 @@ def _tool_record_finding(args: dict, username: str) -> dict:
             # 同一条结论再归档一次（补了对照证据、或补了完整报文）就覆盖旧值，
             # 否则「补齐证据后可以升级」这句话在库层面就不成立
             if finding_id:
+                # 认到的是库里已有的同一条（同 URL + 同标题 + 同能力）。
+                # 它可能是以前在单模型会话里报的（pair_id=0）：这次既然是在组里重新归档，
+                # 就把它认领进组，否则本组的「已归档清单」和同组去重都看不到它，
+                # 另一栏再报同一条时会又推一张卡。
                 conn.execute(
                     """UPDATE findings SET severity=?, description=?, evidence=?, remediation=?,
                        cvss=?, confidence=?, request_packet=?, response_packet=?,
-                       steps=COALESCE(NULLIF(?, ''), steps) WHERE id=?""",
+                       steps=COALESCE(NULLIF(?, ''), steps),
+                       pair_id=CASE WHEN pair_id=0 THEN ? ELSE pair_id END,
+                       lane=CASE WHEN COALESCE(lane, '')='' THEN ? ELSE lane END
+                       WHERE id=?""",
                     (
                         severity,
                         description_text,
@@ -2623,6 +2635,8 @@ def _tool_record_finding(args: dict, username: str) -> dict:
                         str(args.get("request_packet") or "")[:6000],
                         str(args.get("response_packet") or "")[:6000],
                         steps_json,
+                        pair_id,
+                        lane_now,
                         finding_id,
                     ),
                 )

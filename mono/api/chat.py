@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 import time
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -162,6 +163,14 @@ def _finish_run(run: _Run) -> None:
 
 def start_run(session_id: int, events) -> _Run:
     """把一段事件流放到后台跑，返回可反复订阅的运行对象。"""
+    # 唤醒同伴要回到事件循环里调度：这里每次都记下当前循环，
+    # 不能只在「建组 / 发消息」两个接口里记——重启后从别的入口起的轮次
+    # （比如批准一个待确认操作）也要能把情报叫醒对方，否则只能等下一轮才读到。
+    global _LOOP
+    try:
+        _LOOP = asyncio.get_running_loop()
+    except RuntimeError:  # 没有运行中的循环（理论上到不了这里）：保持原样
+        pass
     old = _RUNS.get(int(session_id))
     if old and old.task and not old.task.done():
         # 同一会话不允许两批并行：先真的停掉上一批（含后台命令）
@@ -444,6 +453,19 @@ def _progress_same_key(text: str) -> str:
     return _PROGRESS_NOISE.sub("", str(text or "")).strip("。．.,，、；;：:！!？?…-—~·").lower()
 
 
+# 回放去重的窗口：和实时播报一致（agent.PROGRESS_DEDUP_SECONDS）。
+# 只压「三分钟内刚说过」的那几句；隔久了再说同样的话是新的播报，不能吃掉。
+PROGRESS_REPLAY_SECONDS = 180.0
+
+
+def _progress_stamp(item: dict) -> datetime | None:
+    raw = str(item.get("created_at") or "")
+    try:
+        return datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
 def _collapse_progress(messages: list[dict]) -> list[dict]:
     """回放与实时完全一致：每一步的进展都留下。
 
@@ -454,6 +476,7 @@ def _collapse_progress(messages: list[dict]) -> list[dict]:
     out: list[dict] = []
     # 最近说过的几句：重复播报未必挨着（A、B、A、B 交替），只比上一条会漏
     recent: list[str] = []
+    last_ts: datetime | None = None
     for item in messages:
         role = item.get("role")
         if role == "tool":
@@ -462,6 +485,13 @@ def _collapse_progress(messages: list[dict]) -> list[dict]:
             content = str(item.get("content") or "")
             level = _progress_item_level(item)
             item["level"] = level
+            # 时间一跳过窗口就把窗口清空：一小时后又说了同样一句，实时那边本来就会播，
+            # 回放却按整个会话压掉，用户刷新后看到的就是「过程少了几行」。
+            ts = _progress_stamp(item)
+            if ts is not None:
+                if last_ts is not None and (ts - last_ts).total_seconds() > PROGRESS_REPLAY_SECONDS:
+                    recent.clear()
+                last_ts = ts
             prev = out[-1] if out else None
             prev_is_progress = bool(prev) and prev.get("role") == "progress"
             # 旧版本在跨轮重复播报时会把同一句连着存好几遍：回放只留一条，
@@ -660,11 +690,20 @@ def _activity(session_id: int) -> tuple[int, int, int]:
     写过文件都会落一条，这些才算真干活。
     不数进展条数——进展每轮都会多几句，拿它判「有进展」等于永远判有，
     空转保护就形同虚设。
+    漏洞按组算：P/L/M 三组同时跑时，别的组归档一条不能算成这一组往前走。
     """
+    pair = pairs.pair_for_session(int(session_id))
+    pair_id = int((pair or {}).get("id") or 0)
     with db() as conn:
-        findings = conn.execute(
-            "SELECT COUNT(*) AS c FROM findings WHERE source='ai-agent'"
-        ).fetchone()["c"]
+        if pair_id:
+            findings = conn.execute(
+                "SELECT COUNT(*) AS c FROM findings WHERE source='ai-agent' AND pair_id=?",
+                (pair_id,),
+            ).fetchone()["c"]
+        else:
+            findings = conn.execute(
+                "SELECT COUNT(*) AS c FROM findings WHERE source='ai-agent'"
+            ).fetchone()["c"]
         actions = conn.execute("SELECT COUNT(*) AS c FROM audit_logs").fetchone()["c"]
     return int(findings), coverage.summary(session_id)["done"], int(actions)
 
@@ -888,9 +927,13 @@ async def _auto_loop(
         # 全是上一轮说过的，说明它在反复打同一个打不通的请求。
         # 以前这种轮次会被当成「有动作」，一轮轮接下去，用户看到的就是
         # 同一条「关键发现」连着出现四次。连续两轮这样就直接停，说清楚停在哪。
+        # 但如果这一轮真出了结果（归档了新漏洞 / 推进了能力台账），只是措辞重复，
+        # 那是有产出的轮次，不能按打转刹车——「测到了但懒得多说一句」不该被误停。
+        # 只看前两项：审计条数每次发包都会涨，拿它判产出等于永远判「有产出」。
         new_lines = int(stats.get("new_lines") or 0)
         repeat_lines = int(stats.get("repeat_lines") or 0)
-        if calls > 0 and new_lines == 0 and repeat_lines > 0:
+        produced = after[0] > before[0] or after[1] > before[1]
+        if calls > 0 and new_lines == 0 and repeat_lines > 0 and not produced:
             repeat_rounds += 1
         else:
             repeat_rounds = 0
@@ -1695,6 +1738,8 @@ async def delete_pair(pair_id: int, user=Depends(get_current_user)):
             conn.execute("DELETE FROM chat_messages WHERE session_id=?", (int(session_id),))
             conn.execute("DELETE FROM chat_sessions WHERE id=?", (int(session_id),))
     pairs.delete_pair(int(pair["id"]))
+    # 唤醒节流按组记：组没了就把这一组的计数一起丢掉，别留着占内存
+    _WAKE_LOG.pop(int(pair["id"]), None)
     for session_id in session_ids:
         shared.reset(int(session_id))
         forget_session_findings(int(session_id))

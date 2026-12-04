@@ -363,7 +363,7 @@ check("清空只删消息不删会话", "/messages`, { method: \"DELETE\" }" in 
 check("历史抽屉有样式", ".history-drawer" in css)
 
 check("前端按栏分流事件", "function duoEvent(" in js and "function duoConsume(" in js)
-check("前端能下发到单栏与两边", "function duoSay(" in js and 'keys.length >= duoLaneKeys().length ? "both" : keys[0]' in js)
+check("前端能下发到单栏与两边", "function duoSay(" in js and 'keys.length >= activeKeys.length ? "both" : keys[0]' in js)
 check("前端会重置流的序号", "item.seq = 0" in js)
 check("前端轮询目录变化", "duoPollNotes" in js and "data.files" in js)
 check("没有配对时直接进草稿态", "function duoDraft(" in js and "duoBlank" not in js)

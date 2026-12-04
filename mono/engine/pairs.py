@@ -128,8 +128,10 @@ def lane_model(pair: dict | None, slot: str) -> str:
         return value
     if not pair:
         return ""
-    key = "model_a" if slot == "a" else "model_b"
-    return str(pair.get(key) or "").strip()
+    # 老的 model_a / model_b 只对前两栏有意义：C~F 没配就留空，
+    # 否则 C 栏会拿着 B 的模型跑，界面上却显示是 C 自己
+    key = {"a": "model_a", "b": "model_b"}.get(str(slot or "").strip().lower())
+    return str(pair.get(key) or "").strip() if key else ""
 
 
 def add_lane(
@@ -464,6 +466,8 @@ def delete_pair(pair_id: int) -> tuple[int, int]:
         _SESSION_DIRS.pop(sid, None)
     with db() as conn:
         conn.execute("DELETE FROM chat_peer_notes WHERE pair_id=?", (int(pair_id),))
+        # 情报指纹也跟着组一起清：留着只会在库里堆一堆指向已删组的行
+        conn.execute("DELETE FROM chat_intel WHERE pair_id=?", (int(pair_id),))
         conn.execute("DELETE FROM chat_lanes WHERE pair_id=?", (int(pair_id),))
         conn.execute("DELETE FROM chat_pairs WHERE id=?", (int(pair_id),))
     while len(session_ids) < 2:
@@ -512,8 +516,8 @@ def set_workdir(pair_id: int, workdir: str) -> dict | None:
             "UPDATE chat_pairs SET workdir=?, updated_at=? WHERE id=?",
             (value, now_iso(), int(pair_id)),
         )
-    for sid in (int(pair["session_a"]), int(pair["session_b"])):
-        remember_workdir(sid, value)
+    for item in lanes(pair):
+        remember_workdir(int(item["session_id"]), value)
     return get_pair(pair_id)
 
 
@@ -928,8 +932,10 @@ def _memory_name(pair: dict, slot: str) -> str:
     item = lane(pair, slot) or {}
     space_id = int(item.get("memory_id") or 0)
     if not space_id:
-        key = "memory_a" if slot == "a" else "memory_b"
-        space_id = int(pair.get(key) or 0)
+        # 只有 A/B 有老的 memory_a / memory_b 兜底；C~F 没配就是默认记忆，
+        # 不能借 B 的那份，否则 C 栏读的是别人的长期上下文
+        key = {"a": "memory_a", "b": "memory_b"}.get(str(slot or "").strip().lower())
+        space_id = int(pair.get(key) or 0) if key else 0
     if space_id == memory_spaces.DEFAULT_ID:
         return memory_spaces.DEFAULT_NAME
     space = memory_spaces.get_space(space_id)

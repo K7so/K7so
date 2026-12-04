@@ -200,13 +200,13 @@ mono/
 ├── security.py     口令哈希、Fernet、会话签名
 └── main.py         FastAPI 装配
 data/               运行时数据，不进仓库
-tests/              1539 项回归测试
+tests/              1714 项回归测试
 ```
 
 ## 测试
 
 ```bash
-python tests/run_all.py     # 1641 项，用临时数据目录，不动 data/
+python tests/run_all.py     # 1714 项，用临时数据目录，不动 data/
 ```
 
 覆盖 agent 主循环、多模型分组协同、A/B 情报实时共享、漏洞结果删除与分层、进度不重复播报、接口边界、设置项是否真生效、文件解析、看门狗、首次启动口令等十八个文件。

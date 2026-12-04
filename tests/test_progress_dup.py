@@ -201,6 +201,24 @@ def test_collapse_progress() -> None:
     out2 = chat_api._collapse_progress([dict(item) for item in keep])
     check("中间隔了一句也认得出是同一句", len(out2) == 2, f"{len(out2)} 条")
 
+    # 回放只压「三分钟内刚说过」的：隔了半小时又说同样的话，实时本来就播，
+    # 回放不能按整个会话把它吃掉，否则刷新之后过程比实时少几行
+    later = [
+        {"role": "progress", "content": LINE, "level": "step", "created_at": "2026-12-04 10:00:00"},
+        {"role": "assistant", "content": "先小结一下", "created_at": "2026-12-04 10:01:00"},
+        {"role": "progress", "content": LINE, "level": "step", "created_at": "2026-12-04 10:40:00"},
+    ]
+    out3 = chat_api._collapse_progress([dict(item) for item in later])
+    check("隔了半小时的同一句照常保留", sum(1 for item in out3 if item["role"] == "progress") == 2, str(len(out3)))
+
+    quick = [
+        {"role": "progress", "content": LINE, "level": "step", "created_at": "2026-12-04 10:00:00"},
+        {"role": "assistant", "content": "继续", "created_at": "2026-12-04 10:00:30"},
+        {"role": "progress", "content": LINE, "level": "step", "created_at": "2026-12-04 10:00:40"},
+    ]
+    out4 = chat_api._collapse_progress([dict(item) for item in quick])
+    check("一分钟内的重复照旧压掉", sum(1 for item in out4 if item["role"] == "progress") == 1, str(len(out4)))
+
 
 def test_frontend_guard() -> None:
     js = (ROOT / "mono/static/app.js").read_text(encoding="utf-8")

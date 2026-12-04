@@ -13,7 +13,8 @@ import time
 from pathlib import Path
 
 from ..db import db
-from .pairs import lane_of_session, pair_for_session
+from . import pairs
+from .pairs import lane_label, lane_of_session, pair_for_session
 
 # 进度目录名：中文，用户一眼能看懂这是两个模型互相交接的地方
 PROGRESS_DIR = "协同进度"
@@ -76,7 +77,11 @@ def log(session_id: int, kind: str, text: str) -> None:
         new_file = not path.exists()
         with path.open("a", encoding="utf-8") as fh:
             if new_file:
-                side = "左栏" if lane == "a" else "右栏"
+                # 两栏时沿用「左栏/右栏」的老叫法；A~F 多栏时用栏自己的名字，不再都叫右栏
+                pair = pair_for_session(sid)
+                side = {"a": "左栏", "b": "右栏"}.get(lane) or (
+                    lane_label(pair, lane) if pair else lane.upper()
+                )
                 fh.write(f"# {side} 进度\n\n")
             fh.write(f"- {stamp} [{tag}] {body}\n")
         _LAST_LINE[sid] = body
@@ -145,23 +150,48 @@ def changes(session_id: int, limit: int = CHANGE_LIMIT) -> list[str]:
     return out
 
 
-def peer_log_lines(session_id: int, lines: int = DIGEST_LINES) -> list[str]:
-    """同伴那份进度文件的最后几行。"""
+def _peer_files(session_id: int) -> list[tuple[str, Path]]:
+    """同组其它栏的进度文件（只返回真的写过的那些）。
+
+    以前写死「对方就是另一栏」：组里到 C~F 之后，C 只看得到 A 的进度，
+    B/D/E/F 写的全被忽略。这里按组里的栏逐个找，谁写过就带上谁的名字。
+    """
     sid = int(session_id or 0)
-    lane = lane_of_session(sid) or "a"
-    other = "b" if lane == "a" else "a"
+    pair = pair_for_session(sid)
     root = share_root(sid)
-    if root is None:
+    if not pair or root is None:
         return []
-    path = root / PROGRESS_DIR / LANE_FILE.get(other, f"{other}.md")
-    if not path.exists():
+    lane = lane_of_session(sid) or "a"
+    out: list[tuple[str, Path]] = []
+    for item in pairs.peers(pair, lane):
+        slot = str(item["slot"])
+        path = root / PROGRESS_DIR / LANE_FILE.get(slot, f"{slot}.md")
+        if path.exists():
+            out.append((lane_label(pair, slot), path))
+    return out
+
+
+def peer_log_lines(session_id: int, lines: int = DIGEST_LINES) -> list[str]:
+    """同伴那份进度文件的最后几行：组里有几个同伴就合并几个，按栏名标出来。"""
+    sid = int(session_id or 0)
+    root = share_root(sid)
+    paths = _peer_files(sid)
+    if root is None or not paths:
         return []
-    try:
-        content = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    body = [line for line in content if line.startswith("- ")]
-    return body[-lines:]
+    many = len(paths) > 1
+    out: list[str] = []
+    for label, path in paths:
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        body = [line for line in content if line.startswith("- ")]
+        chunk = body[-lines:]
+        # 只有一个同伴时保持原来的样子；多栏时标上是谁写的，否则看不出是哪个模型
+        if many:
+            chunk = [f"{label}：{line}" for line in chunk]
+        out.extend(chunk)
+    return out[-lines:]
 
 
 def peer_block(session_id: int) -> str:
@@ -174,10 +204,13 @@ def peer_block(session_id: int) -> str:
     if not lines and not moved:
         return ""
     lane = lane_of_session(sid) or "a"
-    other = "右栏" if lane == "a" else "左栏"
+    pair = pair_for_session(sid)
+    others = pairs.peers(pair, lane) if pair else []
+    # 两栏时说「右栏」；三栏以上说「同组其它模型」，不能再把 C~F 都叫成右栏
+    who = "同组其它模型" if len(others) > 1 else ("右栏" if lane == "a" else "左栏")
     parts = ["【协同目录里的最新情况】"]
     if lines:
-        parts.append(f"{other}最近这些步骤（来自 {PROGRESS_DIR}/ 下的进度文件）：")
+        parts.append(f"{who}最近这些步骤（来自 {PROGRESS_DIR}/ 下的进度文件）：")
         parts.extend(lines)
         parts.append("它已经做完的部分不要重做；要接着往下做就从它停的地方开始。")
     if moved:
@@ -216,10 +249,12 @@ def tree(session_id: int, limit: int = 60) -> list[dict]:
     except OSError:
         return []
     out.sort(key=lambda item: item["mtime"], reverse=True)
-    # 两份进度文件也列出来：用户能确认「进度确实落在共享目录里」
+    # 各栏的进度文件也列出来：用户能确认「进度确实落在共享目录里」。
+    # 按 A~F 逐个找，不再只认 a.md / b.md
     if root is not None:
-        for lane in ("a", "b"):
-            path = root / PROGRESS_DIR / LANE_FILE[lane]
+        for lane in pairs.LANES:
+            name = LANE_FILE.get(lane, f"{lane}.md")
+            path = root / PROGRESS_DIR / name
             if not path.exists():
                 continue
             try:
@@ -228,7 +263,7 @@ def tree(session_id: int, limit: int = 60) -> list[dict]:
                 continue
             out.append(
                 {
-                    "name": f"{PROGRESS_DIR}/{LANE_FILE[lane]}",
+                    "name": f"{PROGRESS_DIR}/{name}",
                     "size": stat.st_size,
                     "mtime": time.strftime("%m-%d %H:%M", time.localtime(stat.st_mtime)),
                 }

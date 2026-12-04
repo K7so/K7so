@@ -889,7 +889,10 @@ async function duoSay(keys, text) {
   }
   const pair = DUO.pair;
   if (!pair) return;
-  const lane = keys.length >= duoLaneKeys().length ? "both" : keys[0];
+  // 「全组下发」的判据是「覆盖了所有开着的栏」，不是「覆盖了所有栏」：
+  // 组里有一栏关着时，后者永远不成立，话就只发给了第一栏，界面上却每一栏都显示了这句。
+  const activeKeys = duoLaneKeys().filter((key) => DUO.lanes[key] && DUO.lanes[key].active !== false);
+  const lane = activeKeys.length && keys.length >= activeKeys.length ? "both" : keys[0];
   const res = await api(`/api/chat/pairs/${pair.id}/say`, {
     method: "POST",
     body: { lane, content },

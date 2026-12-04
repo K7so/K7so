@@ -26,7 +26,7 @@ os.environ["K7so_ADMIN_PASSWORD"] = "groups-test-pass"
 sys.path.insert(0, str(ROOT))
 
 from mono.db import db, init_db, now_iso  # noqa: E402
-from mono.engine import agent, pairs  # noqa: E402
+from mono.engine import agent, pairs, shared  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -535,6 +535,101 @@ finally:
     agent._PEER_DEPTH.reset(probe)
     chat_api._LOOP = old_loop
 check("被叫醒的那一轮不再叫醒别人", woken is False)
+
+# ---------------- 十一、多栏协同目录：C~F 也能互相读到，不再只认 a.md / b.md ----------------
+
+multi = pairs.create_pair("admin", "多栏目录组", "deepseek", "openai", str(WS), group_key="M")
+pairs.add_lane(int(multi["id"]), "qwen", label="模型C")
+sid_multi = {item["slot"]: int(item["session_id"]) for item in pairs.lanes(multi)}
+shared.log(sid_multi["a"], "progress", "A 在枚举子域")
+shared.log(sid_multi["b"], "progress", "B 拿到了后台入口")
+shared.log(sid_multi["c"], "progress", "C 在跑越权验证")
+a_lines = shared.peer_log_lines(sid_multi["a"])
+check(
+    "A 读得到 B 和 C 两个人的进度",
+    any("后台入口" in line for line in a_lines) and any("越权验证" in line for line in a_lines),
+    str(a_lines),
+)
+check(
+    "多栏时标出哪一行是谁写的",
+    any(line.startswith("模型B：") for line in a_lines) and any(line.startswith("模型C：") for line in a_lines),
+    str(a_lines),
+)
+c_block = shared.peer_block(sid_multi["c"])
+check("C 的上下文不再把他俩都叫「右栏」", "同组其它模型" in c_block and "右栏" not in c_block, c_block[:160])
+tree_names = [item["name"] for item in shared.tree(sid_multi["a"])]
+check("目录清单列得出 C 的进度文件", any(name.endswith("c.md") for name in tree_names), str(tree_names))
+
+# 全组下发：有一栏关着时也要发给所有开着的栏，不能只落到第一栏
+duo_js = (ROOT / "mono/static/duo.js").read_text(encoding="utf-8")
+check(
+    "全组下发按「开着的栏」判断",
+    "const activeKeys = duoLaneKeys().filter" in duo_js and "keys.length >= activeKeys.length" in duo_js,
+)
+
+# 换共享目录：C~F 的进程内缓存也要跟着换，不能只有 A/B 换了
+move_pair = pairs.create_pair("admin", "换目录组", "deepseek", "openai", str(WS), group_key="L")
+pairs.add_lane(int(move_pair["id"]), "qwen", label="模型C")
+sid_move_c = int(pairs.lane(move_pair, "c")["session_id"])
+pairs.remember_workdir(sid_move_c, str(Path(TMP) / "旧目录"))
+new_dir = (Path(TMP) / "新目录").resolve()
+pairs.set_workdir(int(move_pair["id"]), str(new_dir))
+check(
+    "换共享目录后 C 栏用的是新目录",
+    str(pairs.workdir_for_session(sid_move_c)) == str(new_dir),
+    str(pairs.workdir_for_session(sid_move_c)),
+)
+
+# ---------------- 十二、组外报过的漏洞被组内重新归档：认领进组，之后才拦得住 ----------------
+
+with db() as conn:
+    cur = conn.execute(
+        "INSERT INTO chat_sessions (title, username, created_at, updated_at) VALUES (?,?,?,?)",
+        ("单模型会话", "admin", now_iso(), now_iso()),
+    )
+    sid_solo = int(cur.lastrowid)
+adopt_url = "https://adopt.example/api/order/7"
+solo_hit = record(sid_solo, url=adopt_url)
+with db() as conn:
+    solo_row = conn.execute("SELECT pair_id, lane FROM findings WHERE id=?", (int(solo_hit["finding_id"]),)).fetchone()
+check("先在单模型会话里报过", solo_hit.get("ok") is True and int(solo_row["pair_id"]) == 0)
+claimed = record(sid_b, url=adopt_url)
+with db() as conn:
+    claimed_row = conn.execute(
+        "SELECT pair_id, lane FROM findings WHERE id=?", (int(claimed["finding_id"]),)
+    ).fetchone()
+check(
+    "组内重新归档时认领进这一组、这一栏",
+    int(claimed_row["pair_id"]) == int(dup["id"]) and str(claimed_row["lane"]) == "b",
+    str(dict(claimed_row)),
+)
+after_claim = record(sid_a, url=adopt_url)
+check("认领之后，另一栏再报同一条就认得出来", after_claim.get("duplicate") is True, str(after_claim))
+with db() as conn:
+    same_rows = conn.execute(
+        "SELECT COUNT(*) AS n FROM findings WHERE url=?", (adopt_url,)
+    ).fetchone()["n"]
+check("认领前后库里始终只有一条", int(same_rows) == 1, str(same_rows))
+
+# ---------------- 十三、任何入口起的轮次都记得住事件循环（重启后也能叫醒同伴） ----------------
+
+async def _loop_probe() -> bool:
+    chat_api._LOOP = None
+
+    async def events():
+        yield {"type": "done"}
+
+    run = chat_api.start_run(990101, events())
+    try:
+        await run.task
+    except Exception:  # 这一轮跑完就行
+        pass
+    keep = chat_api._LOOP is asyncio.get_running_loop()
+    chat_api._RUNS.pop(990101, None)
+    return keep
+
+
+check("起一轮就记住事件循环", asyncio.run(_loop_probe()))
 
 total = len(RESULTS)
 passed = sum(1 for _, ok, _ in RESULTS if ok)
