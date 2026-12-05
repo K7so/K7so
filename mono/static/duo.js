@@ -28,6 +28,23 @@ function duoLabel(key) {
   return (DUO.labels && DUO.labels[key]) || `模型${String(key || "").toUpperCase()}`;
 }
 
+/* 当前打开的是哪一组（没有组就是 0） */
+function duoPairId() {
+  return Number(DUO.pair ? DUO.pair.id : 0);
+}
+
+/* 左轨里同一个栏位（a/b…）在每个组都有一份，查 tab 必须连组一起认。
+   以前只按 data-lane-tab 取第一个，命中的永远是排在最前的 P 组：
+   L 组里的 a 跑起来，亮的是 P 组的 a；P 组的 a 停下，亮着的却是别人。 */
+function duoTabEl(key, pairId) {
+  const want = pairId === undefined ? duoPairId() : Number(pairId || 0);
+  const tabs = document.querySelectorAll(`[data-lane-tab="${key}"]`);
+  for (const tab of tabs) {
+    if (Number(tab.dataset.pair || 0) === want) return tab;
+  }
+  return null;
+}
+
 /* 舞台里的栏是克隆出来的：a 那一节当模板，c~f 用它的结构生成，
    id / data-lane 全部换成自己的，事件再绑一次 */
 function duoEnsureLaneDom(slot) {
@@ -157,8 +174,10 @@ function duoShowLane(key, focus) {
   document.querySelectorAll("#duo-stage .duo-lane").forEach((box) => {
     box.classList.toggle("active", box.dataset.lane === want);
   });
+  // 只亮当前这一组的 tab：别的组也有同名的 a/b，不能跟着一起高亮
+  const pairId = duoPairId();
   document.querySelectorAll("[data-lane-tab]").forEach((tab) => {
-    const on = tab.dataset.laneTab === want;
+    const on = tab.dataset.laneTab === want && Number(tab.dataset.pair || 0) === pairId;
     tab.classList.toggle("active", on);
     tab.setAttribute("aria-selected", String(on));
   });
@@ -270,7 +289,7 @@ function duoSetState(key) {
   // hidden 要跟着 className 一起写：整串覆盖会把隐藏状态冲掉
   chip.className = `duo-state${running ? " on" : ""}${ready ? "" : " hidden"}`;
   // 左轨跟着栏头一起变：谁知道谁在跑、谁被关掉，不用切过去看
-  const tab = document.querySelector(`[data-lane-tab="${key}"]`);
+  const tab = duoTabEl(key);
   if (tab) {
     tab.classList.toggle("run", running);
     tab.classList.toggle("off", off);
@@ -608,8 +627,14 @@ function duoEvent(key, event) {
       lane.pinned = true;
     }
   } else if (event.type === "finding") {
+    // 对话里只记一笔「已归档」，连续的合成一条；漏洞本身只在漏洞结果页展示
     duoFinalize(key);
-    messages.push({ role: "finding", finding: event.finding || {} });
+    const prevFinding = messages[messages.length - 1];
+    if (prevFinding && prevFinding.role === "finding") {
+      prevFinding.count = Number(prevFinding.count || 1) + 1;
+    } else {
+      messages.push({ role: "finding", finding: event.finding || {}, count: 1 });
+    }
     lane.typing = "继续下一步";
     lane.typingAt = Date.now();
     anchor = "bottom";
@@ -889,9 +914,17 @@ async function duoSay(keys, text) {
   }
   const pair = DUO.pair;
   if (!pair) return;
+  // 组切换是异步的：key 可能还在旧组里（例如刚点了别的组、页面的 key 还没换）。
+  // 不属于当前组的栏一律不发，免得把这句话悄悄落进上一组。
+  const liveKeys = duoLaneKeys();
+  keys = keys.filter((key) => liveKeys.includes(key));
+  if (!keys.length) {
+    toast("这一栏不属于当前打开的组，先切到它所在的组再发", "error");
+    return;
+  }
   // 「全组下发」的判据是「覆盖了所有开着的栏」，不是「覆盖了所有栏」：
   // 组里有一栏关着时，后者永远不成立，话就只发给了第一栏，界面上却每一栏都显示了这句。
-  const activeKeys = duoLaneKeys().filter((key) => DUO.lanes[key] && DUO.lanes[key].active !== false);
+  const activeKeys = liveKeys.filter((key) => DUO.lanes[key] && DUO.lanes[key].active !== false);
   const lane = activeKeys.length && keys.length >= activeKeys.length ? "both" : keys[0];
   const res = await api(`/api/chat/pairs/${pair.id}/say`, {
     method: "POST",
@@ -1105,6 +1138,15 @@ async function duoRefreshHistory() {
 
 async function duoOpenPair(pairId) {
   const data = await api(`/api/chat/pairs/${pairId}`);
+  // 换组前把上一组的栏彻底丢掉：DUO.lanes 是按 slot 存的，留着旧对象
+  // 会让 L 组的 a 读到 P 组 a 的 session / 运行状态，两边就串了
+  Object.values(DUO.lanes || {}).forEach((old) => {
+    if (old && old.ctrl) {
+      try { old.ctrl.abort(); } catch (error) { /* 已经关了就算了 */ }
+      old.ctrl = null;
+    }
+  });
+  DUO.lanes = {};
   DUO.pair = data.pair;
   DUO.group = String(data.group || data.pair.group_key || "P").toUpperCase();
   DUO.labels = data.names ? { ...data.names } : {};
@@ -1147,6 +1189,10 @@ async function duoOpenPair(pairId) {
 
     const select = document.getElementById(`duo-${key}-model`);
     if (select && lane.provider) select.value = lane.provider;
+    // 输入框是所有组共用的一个 DOM：换组时把上一组没发出去的草稿清掉，
+    // 不然切到别的组一按发送，这句话就进了另一组
+    const draft = document.getElementById(`duo-${key}-input`);
+    if (draft) draft.value = "";
     const nameBtn = document.getElementById(`duo-${key}-name`);
     if (nameBtn) nameBtn.textContent = duoLabel(key);
     const labelInput = document.getElementById(`duo-${key}-label`);
@@ -1171,6 +1217,8 @@ async function duoOpenPair(pairId) {
   duoRenderRail();
   duoRenderNotes();
   duoRenderFiles([]);
+  const bothDraft = document.getElementById("duo-both-input");
+  if (bothDraft) bothDraft.value = "";
   duoShowLane(duoStoredTab());
   duoOpenHistory(false);
   if (!DUO.timer) DUO.timer = setInterval(duoPollNotes, 1500);
@@ -1351,10 +1399,26 @@ function duoBindRail() {
         .catch((error) => toast(error.message, "error"));
       return;
     }
+    const more = event.target.closest("[data-lane-more]");
+    if (more) {
+      event.stopPropagation();
+      duoLaneMenu(
+        String(more.dataset.group || ""),
+        Number(more.dataset.pair || 0),
+        String(more.dataset.laneMore || ""),
+      ).catch((error) => toast(error.message, "error"));
+      return;
+    }
     const tab = event.target.closest("[data-lane-tab]");
     if (!tab) return;
     const pairId = Number(tab.dataset.pair || 0);
-    if (pairId && (!DUO.pair || Number(DUO.pair.id) !== pairId)) {
+    // 空组没有会话可看：以前这里只把高亮挪过去、组还停在原来那个，
+    // 接着发的任务就落到上一组了。现在直接说清，不发假信号。
+    if (!pairId) {
+      toast(`${tab.dataset.group || ""} 组还没有模型，先点「+ 加入模型」`, "error");
+      return;
+    }
+    if (!DUO.pair || Number(DUO.pair.id) !== pairId) {
       duoOpenPair(pairId)
         .then(() => duoShowLane(tab.dataset.laneTab, true))
         .catch((error) => toast(error.message, "error"));
@@ -1385,19 +1449,26 @@ function duoRenderRail() {
     const lanes = group.lanes || [];
     const current = !!DUO.pair && Number(group.pair_id) === Number(DUO.pair.id);
     const items = lanes.map((item) => {
-      const lane = DUO.lanes[item.slot] || {};
+      // 不是当前打开的组，就没有 DUO.lanes 这一份数据：只能信服务端给的快照，
+      // 否则会拿当前组的同名字段去判断别人，界面上「L 组的 1 也跟着跑」就是这么来的
+      const lane = current ? (DUO.lanes[item.slot] || {}) : {};
       const running = current ? !!lane.running : !!item.running;
-      const off = item.active === false || lane.active === false;
+      const off = current ? lane.active === false : item.active === false;
       const active = current && DUO.tab === item.slot;
       const state = off ? "已关闭" : running ? "运行中" : (item.session_id ? "空闲" : "待开工");
-      return `<button class="duo-tab${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}"
-        type="button" role="tab" aria-selected="${active}"
-        data-lane-tab="${esc(item.slot)}" data-pair="${group.pair_id || ""}" data-group="${esc(group.key)}"
-        title="看${esc(item.label || item.slot)}的工作过程">
-        <span class="duo-tab-top"><span class="duo-tab-name">${esc(item.label || String(item.slot).toUpperCase())}</span><span class="duo-tab-dot"></span></span>
-        <span class="duo-tab-model">${esc(item.model_name || "未选模型")}</span>
-        <span class="duo-tab-state">${esc(state)}</span>
-      </button>`;
+      return `<div class="duo-tab-row">
+        <button class="duo-tab${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}"
+          type="button" role="tab" aria-selected="${active}"
+          data-lane-tab="${esc(item.slot)}" data-pair="${group.pair_id || ""}" data-group="${esc(group.key)}"
+          title="看${esc(item.label || item.slot)}的工作过程">
+          <span class="duo-tab-top"><span class="duo-tab-name">${esc(item.label || String(item.slot).toUpperCase())}</span><span class="duo-tab-dot"></span></span>
+          <span class="duo-tab-model">${esc(item.model_name || "未选模型")}</span>
+          <span class="duo-tab-state">${esc(state)}</span>
+        </button>
+        <button class="duo-tab-more" type="button" data-lane-more="${esc(item.slot)}"
+          data-pair="${group.pair_id || ""}" data-group="${esc(group.key)}"
+          title="改模型 / 改名 / 换组 / 停止 / 删除">···</button>
+      </div>`;
     }).join("");
     return `<div class="duo-group" data-group-box="${esc(group.key)}">
       <div class="duo-group-head"><b>${esc(group.key)} 组</b><em>${lanes.length ? lanes.length + " 个模型" : "空"}</em></div>
@@ -1539,6 +1610,139 @@ async function duoLeaveLane(key) {
   if (stay) await duoOpenPair(stay.pair_id);
   else duoDraft();
   toast("已移出这一组");
+}
+
+/* 刷新之后把镜头放回原来的组；那一组空了就退到第一个还有模型的组 */
+async function duoReopen(preferPairId) {
+  const groups = await duoRefreshGroups();
+  const want = Number(preferPairId || duoPairId());
+  const alive = groups.filter((group) => Number(group.pair_id || 0) && (group.lanes || []).length);
+  const hit = alive.find((group) => Number(group.pair_id) === want);
+  if (hit) {
+    await duoOpenPair(hit.pair_id);
+    return;
+  }
+  if (alive.length) {
+    await duoOpenPair(alive[0].pair_id);
+    return;
+  }
+  DUO.keys = ["a", "b"];
+  duoDraft();
+}
+
+/* 左轨每个模型后面的「···」：不切组也能改这一栏、停这一栏、删这一栏。
+   以前这些操作只在当前打开那一组的齿轮菜单里，想动别的组的模型得先切过去，
+   切的过程又容易把任务下发到上一组——所以这里直接按 group + pair + slot 下操作。 */
+async function duoLaneMenu(groupKey, pairId, slot) {
+  if (!pairId) {
+    toast(`${groupKey || "这个"} 组还没有模型，先点「+ 加入模型」`, "error");
+    return;
+  }
+  const key = String(slot || "").toLowerCase();
+  const group = (DUO.groups || []).find((item) => Number(item.pair_id) === Number(pairId)) || {};
+  const item = (group.lanes || []).find((row) => String(row.slot) === key) || {};
+  const isCurrent = duoPairId() === Number(pairId);
+  const lane = isCurrent ? (DUO.lanes[key] || {}) : {};
+  const label = String(item.label || duoLabel(key));
+  const provider = String(item.provider || lane.provider || "");
+  const memory = Number(item.memory || 0);
+  const active = !(item.active === false) && !(lane.active === false);
+  const running = isCurrent ? !!lane.running : !!item.running;
+  const groupOfPair = String(group.key || groupKey || "P").toUpperCase();
+  if (!(DUO.memories || []).length) await duoFillMemories().catch(() => {});
+
+  const providerOptions = duoReadyProviders().map((one) => (
+    `<option value="${esc(one.key)}" ${one.key === provider ? "selected" : ""}>${esc(one.name)}${one.model ? ` · ${esc(one.model)}` : ""}</option>`
+  )).join("") || `<option value="">没有可用模型</option>`;
+  const groupOptions = ["P", "L", "M"].map((key2) => (
+    `<option value="${key2}" ${key2 === groupOfPair ? "selected" : ""}>${key2} 组</option>`
+  )).join("");
+  const memoryOptions = duoMemoryOptions(memory);
+
+  const overlay = openModal({
+    title: `${groupOfPair} 组 · ${label}`,
+    body: `<div class="detail-section"><label>这一栏的名字</label>
+        <input class="input" id="duo-menu-label" maxlength="20" value="${esc(label)}"></div>
+      <div class="detail-section"><label>换成哪个模型（会话内容保留，下一轮就用新的）</label>
+        <select class="input" id="duo-menu-model">${providerOptions}</select></div>
+      <div class="detail-section"><label>所在组（换了就连聊天记录一起搬）</label>
+        <select class="input" id="duo-menu-group">${groupOptions}</select></div>
+      <div class="detail-section"><label>模型记忆</label>
+        <select class="input" id="duo-menu-memory">${memoryOptions}</select></div>
+      <div class="detail-section" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+        <label style="margin:0">参与协同（关掉只剩组里其它模型干活）</label>
+        <label class="duo-switch"><input type="checkbox" id="duo-menu-active" ${active ? "checked" : ""}><span></span></label>
+      </div>
+      <p class="hint" style="margin-top:10px">${running ? "这一栏正在跑：可以先停它，再改模型或删掉。" : "改完立刻生效，不用等这一轮结束。"}</p>`,
+    footer: `<button class="btn ghost" id="duo-menu-cancel">取消</button>
+             ${running ? `<button class="btn ghost" id="duo-menu-stop">停止这一栏</button>` : ""}
+             <button class="btn ghost danger-text" id="duo-menu-del">删除这个模型</button>
+             <button class="btn primary" id="duo-menu-save">保存</button>`,
+  });
+  const close = () => overlay.remove();
+  const q = (id) => overlay.querySelector(`#${id}`);
+  q("duo-menu-cancel").addEventListener("click", close);
+
+  if (q("duo-menu-stop")) {
+    q("duo-menu-stop").addEventListener("click", async (event) => {
+      event.currentTarget.disabled = true;
+      try {
+        if (isCurrent) await duoStopLane(key);
+        else await api(`/api/chat/pairs/${pairId}/stop?lane=${encodeURIComponent(key)}`, { method: "POST" });
+        toast(`${label} 已停止`);
+        close();
+        await duoRefreshGroups();
+      } catch (error) {
+        toast(error.message, "error");
+        event.currentTarget.disabled = false;
+      }
+    });
+  }
+
+  q("duo-menu-del").addEventListener("click", async (event) => {
+    event.currentTarget.disabled = true;
+    if (!window.confirm(`删除 ${groupOfPair} 组的 ${label}？它的对话会一起删掉，不能恢复。`)) {
+      event.currentTarget.disabled = false;
+      return;
+    }
+    try {
+      await api(`/api/chat/pairs/${pairId}/lanes/${key}`, { method: "DELETE" });
+      close();
+      toast(`${label} 已删除`);
+      await duoReopen(isCurrent ? pairId : duoPairId());
+    } catch (error) {
+      toast(error.message, "error");
+      event.currentTarget.disabled = false;
+    }
+  });
+
+  q("duo-menu-save").addEventListener("click", async (event) => {
+    const btn = event.currentTarget;
+    const name = String(q("duo-menu-label").value || "").trim().slice(0, 20);
+    if (!name) { toast("名字不能为空", "error"); return; }
+    const body = {
+      label: name,
+      provider: q("duo-menu-model").value,
+      memory: Number(q("duo-menu-memory").value || 0),
+      active: !!q("duo-menu-active").checked,
+      group: String(q("duo-menu-group").value || groupOfPair).toUpperCase(),
+    };
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/chat/pairs/${pairId}/lanes/${key}`, { method: "PATCH", body });
+      close();
+      const moved = !!res.moved;
+      const target = Number(res.pair_id || pairId);
+      toast(moved
+        ? `${name} 已移到 ${body.group} 组`
+        : `${name} 的设置已保存，下一轮生效`);
+      // 镜头留在原来打开的那一组；只有它被搬空了，duoReopen 才会退到还有模型的组
+      await duoReopen(isCurrent ? pairId : (duoPairId() || target));
+    } catch (error) {
+      toast(error.message, "error");
+      btn.disabled = false;
+    }
+  });
 }
 
 /* ---------------- 事件接线 ---------------- */

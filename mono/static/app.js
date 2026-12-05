@@ -1298,8 +1298,10 @@ function renderFindingGroups(groups, keepOpen = null) {
   }).join("");
 }
 
-// 这一页自动跟着模型跑：每 4 秒对一次签名，没变就不动 DOM（展开的、滚到的位置都留着）
-const FINDINGS_POLL_MS = 4000;
+// 这一页自动跟着模型跑：每 2 秒对一次签名，没变就不动 DOM（展开的、滚到的位置都留着）。
+// 模型每归档一条，SSE 那边也会立刻触发一次刷新——这一拍只是兜底，
+// 保证「模型在工作、用户正开着这一页」时，新漏洞最多两秒就出现。
+const FINDINGS_POLL_MS = 2000;
 
 function findingsSignature(groups) {
   return groups
@@ -2656,34 +2658,13 @@ function chatConfirmCard(message) {
 // （双栏页每来一条进展就重画一次，不记住的话删掉的卡下一帧又冒出来）
 const DELETED_FINDINGS = new Set();
 
-// 实时漏洞卡：模型一确认并归档，就在对话里就地出现，不用等任务结束再去漏洞结果页刷
+// 对话里的漏洞事件只留一条中性提示（连续的几条合成一句「已归档 N 条」）：
+// 标题、等级、URL、报文全归「漏洞结果」页，同一份结果不在两处各列一遍。
+// 以前这里贴整张卡，用户看到的就是「智能工作里又列了一遍漏洞结果」。
 function chatFindingCard(message) {
-  const card = message.finding || {};
-  const fid = Number(card.finding_id || 0);
-  if (fid && DELETED_FINDINGS.has(fid)) return "";
-  const sev = ["critical", "high", "medium", "low", "info"].includes(card.severity) ? card.severity : "info";
-  const domain = card.domain || "未标注域名";
-  const url = card.url || "";
-  // 填错的、跑歪的当场就能删：不用先跳到漏洞结果页去找同一条
-  const actions = fid
-    ? `<div class="chat-finding-actions">
-        <button class="chat-finding-btn" type="button" data-open-finding="${fid}">详情</button>
-        <button class="chat-finding-btn danger" type="button" data-chat-del-finding="${fid}" data-del-title="${esc(card.title || "")}">删除</button>
-      </div>`
-    : "";
-  return `<div class="chat-msg finding" data-finding-card="${fid || ""}">
-    <div class="chat-finding hit-${sev}">
-      <div class="chat-finding-head">
-        ${sevBadge(sev)}
-        <strong>${esc(card.title || "未命名漏洞")}</strong>
-      </div>
-      <div class="chat-finding-meta">
-        <span class="chip mono">${esc(domain)}</span>
-        ${card.capability ? `<span class="chip">${esc(card.capability)}</span>` : ""}
-        <span class="chat-finding-url mono">${esc(url)}</span>
-      </div>
-      ${actions}
-    </div>
+  const count = Math.max(1, Number(message.count || 1));
+  return `<div class="chat-msg progress step">
+    <div class="chat-progress"><span class="progress-badge step">已归档</span><span>${count} 条结论已写进「漏洞结果」，完整清单到左侧「漏洞结果」里看。</span></div>
   </div>`;
 }
 
@@ -3416,9 +3397,14 @@ function handleChatEvent(event) {
       state.chatPinned = true;
     }
   } else if (event.type === "finding") {
-    // 模型刚归档一条漏洞：立刻就地显示，并把漏洞结果页的列表同步刷掉
+    // 模型刚归档一条漏洞：对话里只记一笔（连续的合并计数），列表交给漏洞结果页
     finalizeStreaming();
-    state.chatMessages.push({ role: "finding", finding: event.finding || {} });
+    const prev = state.chatMessages[state.chatMessages.length - 1];
+    if (prev && prev.role === "finding") {
+      prev.count = Number(prev.count || 1) + 1;
+    } else {
+      state.chatMessages.push({ role: "finding", finding: event.finding || {}, count: 1 });
+    }
     state.chatTyping = "继续下一步";
     state.chatTypingAt = Date.now();
     anchor = "bottom";

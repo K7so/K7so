@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from mono.db import db, now_iso  # noqa: E402
+from mono.engine import agent  # noqa: E402
 from mono.main import app  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
@@ -117,12 +118,14 @@ def main() -> int:
         check("删除走 DELETE 接口", 'method: "DELETE"' in js)
         check("操作列有表头", 'class="col-act"' in js and "操作" in js)
         check("删除前要确认", "只删这一条记录" in js)
-        # 对话里的漏洞卡也要能删：不用先跳到漏洞结果页去找同一条
-        check("对话漏洞卡带删除按钮", 'data-chat-del-finding="${fid}"' in js)
-        check("对话漏洞卡能看详情", 'data-open-finding="${fid}"' in js)
-        check("删完当场收掉卡片", "DELETED_FINDINGS.add(id)" in js and "data-finding-card" in js)
-        check("重画也不再冒出来", "DELETED_FINDINGS.has(fid)) return" in js)
-        check("卡片动作有样式", ".chat-finding-actions {" in css and ".chat-finding-btn.danger" in css)
+        # 漏洞只在「漏洞结果」页里列：对话里只留一句「已归档」，
+        # 不贴标题 / URL，也不放详情与删除按钮（用户明确不要在智能工作里列结果）
+        card_body = js.split("function chatFindingCard(")[1].split("\n}")[0] if "function chatFindingCard(" in js else ""
+        check("对话只留一句已归档", "条结论已写进「漏洞结果」" in card_body)
+        check("对话不贴漏洞标题", "chat-finding-head" not in card_body and 'esc(card.title' not in card_body)
+        check("对话不放详情按钮", 'data-open-finding=' not in card_body)
+        check("对话不放删除按钮", 'data-chat-del-finding=' not in card_body)
+        check("漏洞结果页仍可删除", 'data-del-finding="${item.id}"' in js)
 
         # ---------- 前端：危害深浅 ----------
         check("行按等级挂类", 'sev-row-${sevKey(item.severity)}' in js)
@@ -163,6 +166,14 @@ def main() -> int:
         check("没变化不动 DOM", "signature === state.findingsSig" in js)
         check("刷新后保持展开状态", "openDomains" in js and "expanded" in js)
         check("切回标签页立刻补一次", "visibilitychange" in js)
+        check("轮询间隔压到两秒内", "FINDINGS_POLL_MS = 2000" in js)
+        check("模型一归档就立刻刷新这一页",
+              'event.type === "finding"' in js and 'if (state.page === "findings") loadFindings({ quiet: true })' in js)
+        # 归档那一刻的对话进度不点名是哪条漏洞：标题/等级/URL 只属于这一页
+        agent_src = (ROOT / "mono/engine/agent.py").read_text(encoding="utf-8")
+        finding_line = agent_src.split("def _finding_progress(")[1].split("\ndef ")[0]
+        check("归档进度不列漏洞标题", "title" not in finding_line and "漏洞结果" in finding_line)
+        check("收尾只提示工作完成", "工作完成。漏洞已汇总到「漏洞结果」" in agent.CLOSING_LINE)
         check("新漏洞到了会提示", "新到" in js)
 
         # ---------- 漏洞结果：每一步自己的请求包与响应包 ----------

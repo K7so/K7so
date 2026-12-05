@@ -960,12 +960,16 @@ def test_progress_highlight() -> None:
         }
     ]
     line2 = agent._progress_event("已归档一条结论", results)
-    check("归档高危自动升级为关键突破", line2.startswith("关键突破"), line2)
+    check(
+        "归档后对话只说一句「写进漏洞结果」，不点名标题",
+        "漏洞结果" in line2 and "登录接口" not in line2 and "关键突破" not in line2,
+        line2,
+    )
     low = agent._progress_event(
         "已归档一条结论",
         [{"tool": "record_finding", "args": {"title": "缺少安全响应头", "severity": "low"}, "result": {"ok": True}}],
     )
-    check("低危用关键结论而不是突破", low.startswith("关键结论"), low)
+    check("低危同样只提示位置，不列标题", "漏洞结果" in low and "安全响应头" not in low, low)
 
 
 async def test_progress_highlight_event() -> None:

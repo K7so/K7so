@@ -564,7 +564,7 @@ check("目录清单列得出 C 的进度文件", any(name.endswith("c.md") for n
 duo_js = (ROOT / "mono/static/duo.js").read_text(encoding="utf-8")
 check(
     "全组下发按「开着的栏」判断",
-    "const activeKeys = duoLaneKeys().filter" in duo_js and "keys.length >= activeKeys.length" in duo_js,
+    "const activeKeys = liveKeys.filter" in duo_js and "keys.length >= activeKeys.length" in duo_js,
 )
 
 # 换共享目录：C~F 的进程内缓存也要跟着换，不能只有 A/B 换了

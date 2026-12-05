@@ -1,0 +1,153 @@
+"""协同组之间的隔离：给 P 组下发任务，L 组不能跟着动。
+
+这条 bug 的表现是「P 组的模型一开始干活，L 组同名的 1 号也跟着亮/跟着跑」。
+根因有两层：
+1. 左轨里每个组都有一份 a/b 栏，前端按 `[data-lane-tab="a"]` 取元素时只取到
+   排在最前面的 P 组（`querySelector` 只返回第一个），于是 L 组的 a 跑起来亮的是
+   P 组的 a，P 组的 a 停下也停在别人身上；
+2. 空组（还没有 pair）的 tab 点下去只改高亮、不换组，接着发的任务会落到上一组。
+
+后端本身按 pair_id 隔离，这里一并守住：下发只起本组的会话、组间不通信、
+删栏时把这一栏的协同记录一起清掉。
+
+用法：
+    python tests/test_duo_isolation.py
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TMP = tempfile.mkdtemp(prefix="mono-duo-iso-")
+os.environ["MONO_DATA_DIR"] = TMP
+os.environ["K7so_ADMIN_PASSWORD"] = "duo-iso-pass"
+sys.path.insert(0, str(ROOT))
+
+from mono.api import chat as chat_api  # noqa: E402
+from mono.db import db, init_db, now_iso  # noqa: E402
+from mono.engine import pairs  # noqa: E402
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    RESULTS.append((name, ok, detail))
+    print(("PASS  " if ok else "FAIL  ") + name + (f"  [{detail}]" if detail and not ok else ""))
+
+
+init_db()
+WS = Path(TMP) / "shared"
+
+# ---------------- 一、两个组各一个同名栏 ----------------
+
+p_pair = pairs.create_pair("admin", "P 组", "deepseek", "", str(WS), group_key="P")
+l_pair = pairs.create_pair("admin", "L 组", "openai", "", str(WS), group_key="L")
+sid_p = int(pairs.lane(p_pair, "a")["session_id"])
+sid_l = int(pairs.lane(l_pair, "a")["session_id"])
+check("两组各建一条会话", sid_p > 0 and sid_l > 0 and sid_p != sid_l)
+check("两条会话挂在各自的组下", pairs.pair_for_session(sid_p)["id"] == p_pair["id"]
+      and pairs.pair_for_session(sid_l)["id"] == l_pair["id"])
+check("栏位同名但会话不同", pairs.lane_of_session(sid_p) == "a" == pairs.lane_of_session(sid_l))
+
+# ---------------- 二、下发只起本组的会话 ----------------
+
+recorded: list[int] = []
+real_start, real_loop = chat_api.start_run, chat_api._auto_loop
+chat_api._auto_loop = lambda sid, name, provider: iter(())
+chat_api.start_run = lambda sid, events: recorded.append(int(sid)) or None
+try:
+    asyncio.run(chat_api.pair_say(int(p_pair["id"]), chat_api.PairSayIn(lane="a", content="只发给 P 组的 1"), {"u": "admin"}))
+finally:
+    chat_api.start_run, chat_api._auto_loop = real_start, real_loop
+
+check("P 组下发只起了 P 组那一条", recorded == [sid_p], str(recorded))
+check("L 组的会话没被起一轮", sid_l not in recorded)
+
+with db() as conn:
+    hit_p = conn.execute("SELECT COUNT(*) AS n FROM chat_messages WHERE session_id=?", (sid_p,)).fetchone()["n"]
+    hit_l = conn.execute("SELECT COUNT(*) AS n FROM chat_messages WHERE session_id=?", (sid_l,)).fetchone()["n"]
+check("任务只落在 P 组的对话里", int(hit_p) == 1 and int(hit_l) == 0, f"P={hit_p} L={hit_l}")
+
+# ---------------- 三、组间不通信 ----------------
+
+p_view = pairs.peers(p_pair, "a")
+check("P 组看不到 L 组的模型", all(int(item["session_id"]) != sid_l for item in p_view), str(p_view))
+try:
+    pairs.add_note(p_pair, "a", "这句不能出现在 L 组")
+    blocked = False
+except ValueError:
+    blocked = True
+p_notes = [note for note in pairs.notes(int(p_pair["id"])) if note["content"].startswith("这句")]
+check("只有一个模型的组发不出协同消息", blocked and not p_notes)
+
+# 两组之间即使同名栏，取到的同伴也只在本组
+with db() as conn:
+    conn.execute("UPDATE chat_sessions SET updated_at=? WHERE id=?", (now_iso(), sid_l))
+l_after = pairs.get_pair(int(l_pair["id"]))
+check("P 组的下发不改变 L 组的更新时间", l_after["updated_at"] == l_pair["updated_at"])
+
+# ---------------- 四、C~F 不借 A/B 的模型 ----------------
+
+multi = pairs.create_pair("admin", "多栏", "deepseek", "openai", str(WS), group_key="M")
+pairs.add_lane(int(multi["id"]), "qwen", label="模型C")
+check("A 栏用自己的模型", pairs.lane_model(multi, "a") == "deepseek")
+check("B 栏用自己的模型", pairs.lane_model(multi, "b") == "openai")
+check("C 栏不会拿到 B 的模型", pairs.lane_model(multi, "c") == "qwen", pairs.lane_model(multi, "c"))
+check("没有配置的 D 栏是空的，不借人", pairs.lane_model(multi, "d") == "")
+
+# ---------------- 五、删栏把这一栏的协同记录一起清掉 ----------------
+
+note = pairs.add_note(multi, "a", "这条记录指向 B 栏")
+check("先有一条协同记录", bool(note.get("id")))
+removed = pairs.remove_lane(int(multi["id"]), "b")
+check("移出 B 栏拿到会话 id", removed > 0)
+with db() as conn:
+    left = conn.execute(
+        "SELECT COUNT(*) AS n FROM chat_peer_notes WHERE pair_id=? AND (from_session=? OR to_session=?)",
+        (int(multi["id"]), removed, removed),
+    ).fetchone()["n"]
+check("移出后不再留指向已删会话的记录", int(left) == 0, str(left))
+
+# ---------------- 六、改名把会话标题一起改 ----------------
+
+pairs.set_lane(int(multi["id"]), "a", label="打点手")
+sid_multi_a = int(pairs.lane(pairs.get_pair(int(multi["id"])), "a")["session_id"])
+with db() as conn:
+    title = conn.execute("SELECT title FROM chat_sessions WHERE id=?", (sid_multi_a,)).fetchone()["title"]
+check("改名后会话标题跟着变", "打点手" in str(title), str(title))
+
+# ---------------- 七、界面：状态只认自己那一组 ----------------
+
+js = (ROOT / "mono/static/duo.js").read_text(encoding="utf-8")
+css = (ROOT / "mono/static/style.css").read_text(encoding="utf-8")
+
+check("有按组取 tab 的辅助函数", "function duoTabEl(" in js and "Number(tab.dataset.pair || 0) === want" in js)
+check("栏头状态不再用全局 querySelector", 'document.querySelector(`[data-lane-tab="${key}"]`)' not in js)
+check("切栏只亮当前组的 tab", "tab.dataset.laneTab === want && Number(tab.dataset.pair || 0) === pairId" in js)
+check("非当前组不读当前组的栏数据", "const lane = current ? (DUO.lanes[item.slot] || {}) : {};" in js)
+check("换组时丢掉上一组的栏", "DUO.lanes = {};" in js and "old.ctrl.abort()" in js)
+check("空组的 tab 不会假切换", "组还没有模型" in js)
+check("下发前确认栏属于当前组", "keys = keys.filter((key) => liveKeys.includes(key));" in js)
+check("换组清掉上一组的草稿", "if (draft) draft.value = \"\";" in js and "if (bothDraft) bothDraft.value = \"\";" in js)
+
+# 组内每个模型都能改 / 停 / 删
+check("左轨每个模型都有操作入口", "data-lane-more" in js and "function duoLaneMenu(" in js)
+check("模型设置弹窗能改名", 'id="duo-menu-label"' in js and "label: name" in js)
+check("模型设置弹窗能换模型", 'id="duo-menu-model"' in js and "provider: q(\"duo-menu-model\").value" in js)
+check("模型设置弹窗能换组", 'id="duo-menu-group"' in js and "group: String(q(\"duo-menu-group\")" in js)
+check("模型设置弹窗能单独停这一栏", "duo-menu-stop" in js and "/stop?lane=" in js)
+check("模型设置弹窗能删这一栏", "duo-menu-del" in js and "/lanes/${key}`, { method: \"DELETE\" }" in js)
+check("操作入口有样式", ".duo-tab-more" in css and ".duo-tab-row" in css)
+check("删除后镜头留在原组或退到有模型的组", "async function duoReopen(" in js)
+
+print()
+bad = [name for name, ok, _ in RESULTS if not ok]
+for name, ok, detail in RESULTS:
+    if not ok:
+        print(f"FAIL  {name}  {detail}")
+print(f"共 {len(RESULTS)} 项，通过 {len(RESULTS) - len(bad)} 项，失败 {len(bad)} 项")
+sys.exit(1 if bad else 0)

@@ -634,7 +634,7 @@ SYSTEM_PROMPT = """你是 K7so Agent 渗透测试平台的执行引擎，可以�
     - 平台会做兜底校验：标题属于泄露类却标了高危、又拿不出上述对照证据的，会自动降一档，并在结果里告诉你补什么。
 27. **漏洞不进对话正文，全部落在「漏洞结果」页。** 每验出一条就 record_finding 归档；归档时必须把过程写进 `steps`——每一步的 `action`（做了什么）、`result`（看到什么）、`why`（由此判断什么）、`request_packet`、`response_packet` 都填全，**一步一对报文**，缺一步用户就少一份证据，缺了平台会返回 `packet_gap` 让你补。报文用 http_request 返回的 request_packet / response_packet 原样填，不要自己重编。
     - **正文里不要再罗列漏洞清单、不要贴请求包/响应包、不要写复现步骤、不要按域名铺总结**——这些统一在「漏洞结果」页里按 steps 逐条展示（每条漏洞的每一步都有自己的请求包与响应包），正文重复一遍只会又长又和库里对不上。
-    - 一轮结束只回一句：`测试结束，漏洞已在漏洞结果中汇总。` 真没归档任何漏洞时，正常说结论就好，不要硬套这句。
+    - 一轮结束只回一句：`工作完成。漏洞已汇总到「漏洞结果」，点左侧「漏洞结果」查看。` 真没归档任何漏洞时，正常说结论就好，不要硬套这句。
     - 用户点名要「这条漏洞怎么复现」属于定向交付：可以只讲这一条的步骤与判断，但报文仍然留在 steps 里归档，正文不抄报文原文。
 28. **硬性条件：请求失败不等于这条路走不通，必须改包再试，并且时刻反问自己「这个方向是不是真的没路了」。** 这不是建议，是每次发包之后都要走一遍的动作：
     - 收到 4xx / 5xx、空响应、被 WAF 拦、跳回登录页、返回内容和预期不符——**都不许**直接记成「打不通」「不可利用」。第一次的 401/403 尤其不能当结论。
@@ -2230,7 +2230,7 @@ def leak_gate(title: str, severity: str, description: str, evidence: str) -> tup
 DIGEST_HEAD = "【漏洞清单·逐条复核】"
 # 收尾只留这一句：漏洞本体、每一步的请求包与响应包都在「漏洞结果」页里，
 # 正文再抄一遍既长又容易和库里的版本对不上。
-CLOSING_LINE = "测试结束，漏洞已在漏洞结果中汇总。"
+CLOSING_LINE = "工作完成。漏洞已汇总到「漏洞结果」，点左侧「漏洞结果」查看。"
 
 
 def _looks_like_digest(text: str) -> bool:
@@ -4705,29 +4705,32 @@ SEVERITY_CN = {"critical": "严重", "high": "高危", "medium": "中危", "low"
 
 
 def _finding_progress(results: list[dict]) -> str:
-    """刚归档了一条漏洞：这是用户最该抬头看一眼的时刻，直接给他一句关键突破。"""
+    """刚归档了漏洞：对话里只留一句中性进度，不点名是哪一条。
+
+    标题、等级、URL、报文都属于「漏洞结果」页。以前这里写「已归档「XX」（高危）」，
+    等于又把一份结果列在智能工作里——用户明确要求漏洞只在漏洞结果页看，
+    所以这里只说「归档了几条、在哪看」，不重复任何漏洞内容。
+    """
+    count = 0
     for item in results:
         if item.get("tool") != "record_finding":
             continue
         payload = _payload(item.get("result"))
-        if not payload.get("ok"):
+        if not payload.get("ok") or payload.get("duplicate"):
             continue
-        title = str((item.get("args") or {}).get("title") or payload.get("title") or "").strip()
-        severity = str((item.get("args") or {}).get("severity") or "").strip().lower()
-        level = SEVERITY_CN.get(severity, "")
-        if severity in ("critical", "high"):
-            tail = f"（{level}）" if level else ""
-            return f"关键突破：已确认并归档「{title}」{tail}，这条最值得先看，证据已留档"
-        tail = f"（{level}）" if level else ""
-        return f"关键结论：已归档「{title}」{tail}，证据已留档"
+        count += 1
+    if not count:
+        return ""
+    return f"已把 {count} 条结论写进「漏洞结果」，完整清单到左侧「漏洞结果」里看"
     return ""
 
 
 def _finding_cards(results: list[dict]) -> list[dict]:
-    """刚归档的漏洞做成卡片：查到一条就立刻推给前端，不用等任务跑完再刷页面。
+    """刚归档的漏洞做成一份小载荷随事件下发。
 
-    以前只在进度里说一句「已归档」，用户想看清是什么漏洞，还得等整轮结束、
-    切到漏洞结果页再刷新——发现是实时的，展示却是滞后的。
+    对话里不再画漏洞卡（漏洞只在「漏洞结果」页列），这份载荷的作用是让前端
+    在归档那一刻就刷新漏洞结果页，而不是等下一拍轮询；
+    同时供协同记录 note_finding 用，让同组模型看到「谁报了什么」。
     """
     cards: list[dict] = []
     for item in results:
@@ -5804,7 +5807,7 @@ async def _run_agent(
 
 
     def with_findings(text: str) -> str:
-        """收尾只留一句「测试结束，漏洞已在漏洞结果中汇总」。
+        """收尾只留一句「工作完成。漏洞已汇总到「漏洞结果」」。
 
         用户明确不要正文总结了：漏洞的每一步、每一份请求包与响应包都落在「漏洞结果」页
         （归档时写进 steps，页面按步骤逐条摊开），正文再抄一遍只会重复、还容易与库里的不一致。

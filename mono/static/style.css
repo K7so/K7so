@@ -1698,6 +1698,17 @@ td.mono-cell, td .mono { font-size: 14px; }
   border: 1px solid var(--line); background: transparent; color: var(--muted);
   transition: border-color .15s, background .15s, color .15s;
 }
+/* 一个 tab 配一个「···」：改模型 / 改名 / 换组 / 停止 / 删除都在它里面，
+   不用先切到这一组才能动它 */
+.duo-tab-row { display: flex; align-items: stretch; gap: 4px; }
+.duo-tab-row .duo-tab { flex: 1; min-width: 0; }
+.duo-tab-more {
+  flex: none; width: 24px; padding: 0; cursor: pointer;
+  border: 1px solid var(--line); background: transparent; color: var(--dim);
+  font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
+  transition: color .15s, border-color .15s;
+}
+.duo-tab-more:hover { color: var(--accent); border-color: var(--accent-line); }
 .duo-tab:hover { border-color: var(--accent-line); color: var(--text); }
 .duo-tab.active {
   color: var(--text); border-color: var(--accent-line); background: var(--accent-soft);

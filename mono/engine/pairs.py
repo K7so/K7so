@@ -211,6 +211,13 @@ def remove_lane(pair_id: int, slot: str) -> int:
         else:
             conn.execute("UPDATE chat_pairs SET updated_at=? WHERE id=?", (now_iso(), int(pair_id)))
     _SESSION_DIRS.pop(sid, None)
+    # 这一栏说的话不再属于任何组：协同记录里指向它的条目一起清掉，
+    # 否则下次有新人占了同一个 session 位，会看到上一个人的交接内容
+    with db() as conn:
+        conn.execute(
+            "DELETE FROM chat_peer_notes WHERE pair_id=? AND (from_session=? OR to_session=?)",
+            (int(pair_id), sid, sid),
+        )
     return sid
 
 
@@ -241,6 +248,15 @@ def set_lane(pair_id: int, slot: str, **fields) -> dict | None:
             f"UPDATE chat_lanes SET {', '.join(columns)} WHERE pair_id=? AND slot=?",
             tuple(values) + (int(pair_id), item["slot"]),
         )
+        if fields.get("label") is not None:
+            # 会话标题跟着栏名走：历史记录里看到的名字要和组里叫的一致
+            name = str(fields["label"]).strip()[:40]
+            if name:
+                title = str(pair.get("title") or "协同").strip() or "协同"
+                conn.execute(
+                    "UPDATE chat_sessions SET title=? WHERE id=?",
+                    (f"{title[:40]} · {name}", int(item["session_id"])),
+                )
         column = {"a": ("model_a", "memory_a", "active_a"),
                   "b": ("model_b", "memory_b", "active_b")}.get(item["slot"])
         if column:
@@ -519,14 +535,6 @@ def set_workdir(pair_id: int, workdir: str) -> dict | None:
     for item in lanes(pair):
         remember_workdir(int(item["session_id"]), value)
     return get_pair(pair_id)
-
-
-def lane_model(pair: dict | None, lane: str) -> str:
-    """这一栏该用哪个模型：建配对时选的那个，下一轮就用它跑。"""
-    if not pair:
-        return ""
-    key = "model_a" if lane == "a" else "model_b"
-    return str(pair.get(key) or "").strip()
 
 
 def set_models(pair_id: int, model_a: str | None = None, model_b: str | None = None) -> dict | None:

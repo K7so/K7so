@@ -177,7 +177,7 @@ def test_prompts() -> None:
     check("主提示词点明公开信息不算泄露", "不算泄露" in agent.SYSTEM_PROMPT)
     check(
         "主提示词要求漏洞统一落在漏洞结果页",
-        "漏洞已在漏洞结果中汇总" in agent.SYSTEM_PROMPT
+        "漏洞已汇总到「漏洞结果」" in agent.SYSTEM_PROMPT
         and "正文里不要再罗列漏洞清单" in agent.SYSTEM_PROMPT
         and "一步一对报文" in agent.SYSTEM_PROMPT,
     )
