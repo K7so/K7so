@@ -1138,7 +1138,8 @@ function duoRenderNotes() {  const list = document.getElementById("duo-peer-list
   const items = DUO.notes || [];
   if (count) count.textContent = `${items.length} 条`;
   if (!items.length) {
-    list.innerHTML = `<p class="duo-peer-empty">两个模型互相交代的事会出现在这里：谁让谁去做什么、对方接没接。</p>`;
+    // 空的时候什么都不写：这句说明性文案用户明确不要，面板空着比塞一句解释干净
+    list.innerHTML = "";
     return;
   }
   list.innerHTML = items.map((note) => {
@@ -1658,7 +1659,6 @@ function duoRenderRail() {
     return `<div class="duo-group" data-group-box="${esc(group.key)}">
       <div class="duo-group-head"><b>${esc(group.key)} 组</b><em>${lanes.length ? lanes.length + " 个模型" : "空"}</em></div>
       ${lanes.length ? items : `<p class="duo-group-empty">这个组还没有模型</p>`}
-      ${lanes.length === 1 ? `<p class="duo-group-solo">只有一个模型，不会产生对话</p>` : ""}
       <button class="duo-add" type="button" data-add-group="${esc(group.key)}" data-pair="${group.pair_id || ""}">+ 加入模型</button>
     </div>`;
   }).join("");

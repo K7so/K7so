@@ -504,16 +504,16 @@ async def test_auto_pentest_switch() -> None:
     on_text = await turn("dog-on")
     check("打开后开关读到 true", agent.auto_pentest_enabled())
     check("打开后系统提示追加覆盖段", "开关覆盖 · 自动渗透已开启" in on_text, on_text[:200])
-    check("打开后覆盖段明说清单外也测", "清单之外的漏洞类型**也要测**" in on_text, on_text[-400:])
-    check("打开后能力快照改成「底线不是上限」", "底线，不是上限" in on_text, on_text[:400])
+    check("打开后覆盖段明说清单外也测", "能力目录里没有的类型" in on_text and "也要测" in on_text, on_text[-400:])
+    check("打开后能力快照说明没勾的不测", "明确关掉" in on_text and "不要主动测" in on_text, on_text[:400])
     check("打开后不再说「只能在这些范围内工作」", "只能在这些范围内工作" not in on_text, on_text[:400])
-    check("打开后明确「清单是底线，不是边界」", "清单是底线，不是边界" in on_text, on_text[-400:])
+    check("打开后明确「目录里有但没勾的项不测」", "用户没勾的项，一律不测" in on_text, on_text[-400:])
 
     # 低价值项仍然不进漏洞清单：开关不是什么都放开的借口
     check("低价值项仍然排除", "CORS 宽松" in on_text and "Source Map" in on_text, on_text[-200:])
 
     tool_note = str(agent._tool_list_capabilities({}, "admin").get("note") or "")
-    check("能力清单工具说明随开关变化", "清单是底线" in tool_note, tool_note[:200])
+    check("能力清单工具说明随开关变化", "目录里存在但没勾的项不测" in tool_note, tool_note[:200])
 
     # 台账口径：关闭时说「可以交付」，打开时说「清单内可以交付，清单外可继续」
     from mono.engine import coverage as cov

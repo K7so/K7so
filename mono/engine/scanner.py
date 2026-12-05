@@ -407,6 +407,7 @@ async def run_scan(scan_id: int) -> None:
         logger.stage(34, "HTTP 存活与配置探测")
         timeout = float(settings.get("request_timeout", "8") or 8)
         concurrency = int(settings.get("max_concurrency", "24") or 24)
+        gap = float(settings.get("request_gap", "0.6") or 0.6)
         sensitive = settings.get("sensitive_path_checks", "true").lower() in ("1", "true", "yes", "on")
         probes = await probe_targets(
             targets,
@@ -414,6 +415,7 @@ async def run_scan(scan_id: int) -> None:
             timeout=timeout,
             concurrency=concurrency,
             sensitive_checks=sensitive,
+            gap=gap,
         )
         alive = [p for p in probes if p.get("status")]
         stats["probes"] = [

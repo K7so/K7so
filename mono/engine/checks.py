@@ -136,13 +136,43 @@ def response_packet_text(resp: httpx.Response, body: str = "") -> str:
     return "\n".join(head) + "\n\n" + (body or "")[:1200]
 
 
+class HostPacer:
+    """同一主机两次请求之间留最小间隔。
+
+    目标站前面的 WAF 先按频率拦：并发 24 一路打过去，第一批就被判成扫描器。
+    这里按主机串行 + 间隔（不同主机之间仍然并发），慢一点，但不会被整段封掉。
+    """
+
+    def __init__(self, gap: float):
+        self.gap = max(0.0, float(gap or 0.0))
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._last: dict[str, float] = {}
+
+    async def wait(self, url: str) -> None:
+        if self.gap <= 0:
+            return
+        host = urlparse(str(url or "")).netloc.lower()
+        lock = self._locks.setdefault(host, asyncio.Lock())
+        async with lock:
+            now = asyncio.get_running_loop().time()
+            delay = self.gap - (now - self._last.get(host, 0.0))
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._last[host] = asyncio.get_running_loop().time()
+
+
 async def fetch_sensitive_paths(
-    client: httpx.AsyncClient, base_url: str, checks: dict[str, str]
+    client: httpx.AsyncClient,
+    base_url: str,
+    checks: dict[str, str],
+    pacer: HostPacer | None = None,
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     for path, signature in checks.items():
         url = base_url.rstrip("/") + path
         try:
+            if pacer is not None:
+                await pacer.wait(url)
             resp = await client.get(url, timeout=6)
         except Exception:
             continue
@@ -393,18 +423,25 @@ async def probe_targets(
     timeout: float = 8,
     concurrency: int = 16,
     sensitive_checks: bool = False,
+    gap: float = 0.6,
 ) -> list[dict[str, Any]]:
     """对目标执行 HTTP 探测；失败时自动在 https/http 之间回退。"""
     # 探测流量同样无痕：设置里填了平台 UA 也不许发出去
     user_agent = clean_user_agent(user_agent)
     semaphore = asyncio.Semaphore(max(2, concurrency))
+    pacer = HostPacer(gap)
     results: list[dict[str, Any]] = []
 
     async with httpx.AsyncClient(
         verify=False,
         follow_redirects=True,
         timeout=httpx.Timeout(timeout, connect=min(timeout, 6)),
-        headers={"User-Agent": user_agent, "Accept": "*/*"},
+        headers={
+            "User-Agent": user_agent,
+            "Accept": "*/*",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Cache-Control": "no-cache",
+        },
         limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
     ) as client:
 
@@ -413,6 +450,7 @@ async def probe_targets(
                 last_error = ""
                 for url in normalize_url_candidates(target):
                     try:
+                        await pacer.wait(url)
                         resp = await client.get(url)
                         body = resp.text[:6000] if "text" in resp.headers.get("content-type", "") or resp.headers.get("content-type", "") == "" else ""
                         probe = {
@@ -455,7 +493,7 @@ async def probe_targets(
                                 "/phpinfo.php": "PHP Version",
                                 "/server-status": "Apache Server Status",
                             }
-                            findings += await fetch_sensitive_paths(client, probe["url"], checks)
+                            findings += await fetch_sensitive_paths(client, probe["url"], checks, pacer)
                         for item in findings:
                             item.setdefault("url", probe["url"])
                             item.setdefault("request_packet", probe["request_packet"])

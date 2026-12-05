@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shlex
@@ -54,6 +55,16 @@ BLOCKED_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\bbcdedit\b", "修改启动配置"),
     (r"chmod\s+-R\s+777\s+/\s*$", "全盘权限放开"),
     (r">\s*/dev/sd[a-z]", "直写磁盘设备"),
+)
+
+# 这类命令不是「破坏」，是「会把这一轮卡死」：它们在 Windows 上失败时弹的是系统模态
+# 对话框（「找不到网络路径」那种），进程不退出、也不输出，那一行进度就一直挂着，
+# 用户看到的就是「一直卡这」。对只读验证也没用，直接拒掉并说清怎么替代。
+HANG_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\\\\[a-zA-Z0-9._-]+\\", "访问网络共享路径"),
+    (r"\bnet\s+(use|view)\b", "挂载或枚举网络共享"),
+    (r"\bexplorer(\.exe)?\b", "调起资源管理器"),
+    (r"\bstart\s+\\\\", "用 ShellExecute 打开网络路径"),
 )
 
 # 命令里出现这些就意味着在读凭据文件：和 read_file 一样要先问用户
@@ -144,6 +155,12 @@ PY_DELETE_PATTERNS: tuple[tuple[str, str], ...] = (
 
 def blocked_reason(command: str) -> str:
     text = str(command or "")
+    for pattern, label in HANG_PATTERNS:
+        if re.search(pattern, text, re.I):
+            return (
+                f"这条命令会{label}，Windows 上会弹系统对话框把这一轮卡死，平台不执行。"
+                "要读本机文件就写本机路径；要读目标侧的东西用 http_request。"
+            )
     for pattern, label in BLOCKED_PATTERNS:
         if re.search(pattern, text, re.I):
             return f"这条命令属于「{label}」，会造成不可逆破坏，平台不会执行"
@@ -534,6 +551,95 @@ def _user_agent() -> str:
     return clean_user_agent(value)
 
 
+# ---- 目标站前的 WAF：别把「扫描器」写在脸上 -------------------------------
+# WAF 抓两类特征：频率（同一 IP 每秒好几个请求）和指纹（裸客户端头、
+# 经典敏感路径、同一载荷反复换编码重放）。平台这边能做的不是「绕」，
+# 而是「像人一样慢慢看」：补齐浏览器每次都会带的基础头、同一主机留间隔、
+# 被拦之后自动降速并明确停手。这三件事都不会降低验证效果，只是不再自找封禁。
+BASELINE_HEADERS = {
+    "Accept": "*/*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Cache-Control": "no-cache",
+}
+GAP_DEFAULT = float(env("HTTP_GAP_MS", "600")) / 1000.0
+GAP_MAX = float(env("HTTP_GAP_MAX_MS", "5000")) / 1000.0
+# 同一份载荷被 WAF 拦下后，这段时间内不再原样重发
+WAF_REPEAT_WINDOW = float(env("WAF_REPEAT_WINDOW", "90"))
+
+_HOST_GAP: dict[str, float] = {}
+_HOST_LAST: dict[str, float] = {}
+_HOST_WAF_AT: dict[str, float] = {}
+_BLOCKED_REPEATS: dict[str, tuple[float, int]] = {}
+
+WAF_HEADER_HINTS = (
+    "cf-ray", "cf-cache-status", "x-sucuri", "x-waf", "x-ccdn",
+    "bigip", "akamai", "safedog", "yunsuo", "wzws",
+)
+WAF_BODY_HINTS = (
+    "访问被拒绝", "请求被拦截", "您的请求存在安全风险", "请完成验证",
+    "安全狗", "云锁", "web应用防火墙", "cloudflare", "sucuri",
+    "request blocked", "access denied", "the requested url was rejected",
+    "not acceptable",
+)
+
+
+def request_gap() -> float:
+    """同一主机两次请求之间的最小间隔（秒）：跟随「平台设置」，没配就用默认 0.6 秒。"""
+    try:
+        from ..db import get_settings
+
+        raw = get_settings().get("request_gap")
+        value = float(raw) if raw not in (None, "") else GAP_DEFAULT
+    except Exception:
+        value = GAP_DEFAULT
+    return max(0.0, min(value, 5.0))
+
+
+def _host_key(url: str) -> str:
+    parts = urlparse(str(url or ""))
+    return f"{parts.scheme}://{parts.netloc}".lower() or str(url or "")
+
+
+def _pace(key: str) -> int:
+    """按主机限速；被 WAF 拦过的主机自动用更长的间隔，十分钟后自动恢复。返回当前间隔毫秒。"""
+    gap = max(request_gap(), _HOST_GAP.get(key, 0.0))
+    now = time.time()
+    last_waf = _HOST_WAF_AT.get(key)
+    if last_waf and now - last_waf > 600:
+        _HOST_GAP.pop(key, None)
+        _HOST_WAF_AT.pop(key, None)
+        gap = request_gap()
+    wait = gap - (now - _HOST_LAST.get(key, 0.0))
+    if wait > 0:
+        time.sleep(min(wait, GAP_MAX))
+    _HOST_LAST[key] = time.time()
+    return int(gap * 1000)
+
+
+def waf_signal(status: int, headers: dict[str, str], body_text: str) -> str:
+    """这次响应是不是 WAF / 限流挡的？返回一句人话原因，没认出来就是空串。"""
+    if status == 429:
+        return "返回 429，被按频率限流"
+    if int(status or 0) < 400:
+        return ""
+    head = " ".join(f"{k}:{v}" for k, v in (headers or {}).items()).lower()
+    for hint in WAF_HEADER_HINTS:
+        if hint in head:
+            return f"响应头里有 {hint}，是 WAF 的标识"
+    body = str(body_text or "")[:4000].lower()
+    for hint in WAF_BODY_HINTS:
+        if hint in body:
+            return f"响应体是拦截页（命中「{hint}」）"
+    return ""
+
+
+def _slow_down(key: str, factor: float) -> int:
+    """被拦之后把该主机的请求间隔放大，返回新的间隔毫秒。"""
+    gap = max(request_gap(), _HOST_GAP.get(key, 0.0)) * factor
+    _HOST_GAP[key] = min(max(gap, 0.8), GAP_MAX)
+    return int(_HOST_GAP[key] * 1000)
+
+
 def scrub_headers(headers: dict[str, str]) -> tuple[dict[str, str], list[str]]:
     """把请求头里带平台标识的东西换掉或去掉。
 
@@ -654,7 +760,34 @@ def http_request(
     method = (method or "GET").upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"):
         return {"ok": False, "error": f"不支持的 method：{method}"}
-    send_headers = {"User-Agent": _user_agent()}
+    host_key = _host_key(url)
+    fingerprint = hashlib.sha256(
+        f"{method}\n{url}\n{body}".encode("utf-8", "ignore")
+    ).hexdigest()
+    # 同一份载荷刚被 WAF 拦过：原样重发只会把封禁时间续上，直接拦在本地
+    repeat = _BLOCKED_REPEATS.get(fingerprint)
+    if repeat and time.time() - repeat[0] < WAF_REPEAT_WINDOW:
+        return {
+            "ok": False,
+            "status": repeat[1],
+            "url": url,
+            "method": method,
+            "waf_suspected": True,
+            "repeated": True,
+            "error": (
+                f"同一份请求 {int(WAF_REPEAT_WINDOW)} 秒内刚被 WAF 拦过一次，"
+                "平台没有再原样重发（重复同一载荷只会延长 IP 封禁）"
+            ),
+            "retry_hint": (
+                "这不是「打不通」，是被挡住了。接下来：先用一个普通 GET 确认这个入口此刻是否可达；"
+                "换一个真正不同的验证思路（换入口、换身份、换参数位置），而不是同一载荷换编码重放；"
+                "仍被拦就把这一项记 blocked，写清「被 WAF 拦截」，这已经算有结论。"
+            ),
+        }
+    paced_ms = _pace(host_key)
+
+    send_headers = dict(BASELINE_HEADERS)
+    send_headers["User-Agent"] = _user_agent()
     for key, value in (headers or {}).items():
         if isinstance(key, str) and isinstance(value, str):
             send_headers[key] = value
@@ -703,6 +836,26 @@ def http_request(
         )[:PACKET_CHARS],
         "hint": "请求包与响应包可直接用于归档漏洞记录；需要完整响应体时写入工作目录再分段读。",
     }
+    if paced_ms:
+        result["paced_ms"] = paced_ms
+    waf_reason = waf_signal(response.status_code, response_headers, body_text)
+    if waf_reason:
+        slow_ms = _slow_down(host_key, 2.0)
+        _HOST_WAF_AT[host_key] = time.time()
+        _BLOCKED_REPEATS[fingerprint] = (time.time(), response.status_code)
+        result["waf_suspected"] = True
+        result["waf_reason"] = waf_reason
+        result["slow_down_ms"] = slow_ms
+        result["retry_hint"] = (
+            f"这次是 {waf_reason}，不是应用层说「没有这个功能」。平台已把对该主机的请求间隔"
+            f"放到 {slow_ms / 1000:.1f} 秒。别原样重发，也别再堆编码变体（双重 URL / Unicode / Base64 "
+            "这类只会让 WAF 更快升级封禁）：先用一个普通 GET 确认入口现在是否可达，"
+            "再换一个真正不同的验证思路；连续两次被拦就把这项记 blocked，写清「被 WAF 拦截」，"
+            "这算有结论，不算没测。"
+        )
+    elif response.status_code in (401, 403):
+        # 未必是 WAF，但连着来同样别再往上压频率
+        result["slow_down_ms"] = _slow_down(host_key, 1.5)
     if scrubbed:
         result["headers_cleaned"] = scrubbed
         result["hint"] = (

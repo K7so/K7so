@@ -266,16 +266,14 @@
           </section>
           </div>
 
-          <!-- 右边是两边的对话记录：谁让谁去做什么、对方接没接 -->
+          <!-- 右边是协同记录：同一组的模型互相交代的事 -->
           <aside class="duo-peer" id="duo-peer">
             <div class="duo-peer-head">
               <span>协同记录</span>
               <span class="hint" id="duo-peer-count">0 条</span>
               <button class="btn ghost small" id="duo-notes-clear" type="button" title="只清协同记录，两栏各自的对话不动">清空</button>
             </div>
-            <div class="duo-peer-list" id="duo-peer-list">
-              <p class="duo-peer-empty">同一组的模型互相交代的事会出现在这里：谁把什么告诉了谁、对方接没接。</p>
-            </div>
+            <div class="duo-peer-list" id="duo-peer-list"></div>
             <form class="duo-peer-composer" id="duo-both-form">
               <textarea rows="1" id="duo-both-input" placeholder="同一件事交给组里所有模型，例如：把 shop.example.com 的接口越权过一遍"></textarea>
               <button class="btn primary small" type="submit">全组下发</button>
@@ -636,6 +634,10 @@
             <label class="field">
               <span>请求超时（秒，批量测试与对话请求共用）</span>
               <input type="number" id="s-timeout" min="1" max="60" step="0.5">
+            </label>
+            <label class="field">
+              <span>请求间隔（秒，同一目标，防 WAF 限流）</span>
+              <input type="number" id="s-gap" min="0" max="5" step="0.1">
             </label>
             <label class="field">
               <span>User-Agent</span>

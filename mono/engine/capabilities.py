@@ -207,6 +207,21 @@ def enabled_items() -> list[dict[str, str]]:
     return [CAPABILITY_BY_KEY[key] for key in enabled_keys()]
 
 
+def disabled_items() -> list[dict[str, str]]:
+    """能力目录里用户没勾的项。
+
+    「没勾」不是「还没轮到」，而是用户明确关掉了这一类。自动渗透只该补
+    「目录里没有的类型」，不能拿它当借口把用户关掉的项重新测一遍——
+    用户关掉重定向测试，平台就该一次都不为它单独发包。
+    """
+    on = set(enabled_keys())
+    return [item for item in CAPABILITIES if item["key"] not in on]
+
+
+def disabled_names() -> list[str]:
+    return [str(item["name"]) for item in disabled_items()]
+
+
 def get_switches() -> dict[str, bool]:
     """读取开关；未落库时用默认值（两个询问开关默认全开）。"""
     raw = _load_json(get_settings().get("capability_switches", ""), {})
@@ -427,9 +442,14 @@ def context_text() -> str:
                 )
             lines.append(line)
         if auto:
+            off = disabled_names()
             scope = (
-                f"已勾选 {len(items)} 项测试能力——**这 {len(items)} 项是底线，不是上限**："
-                "每一项都必须有结论，同时清单之外的漏洞类型也要测（自动渗透已开启）。\n"
+                f"已勾选 {len(items)} 项测试能力——每一项都必须有结论。\n"
+                f"没勾的 {len(off)} 项（{'、'.join(off) or '无'}）是用户**明确关掉**的："
+                "不要主动测，也不要为它单独发包；顺手撞见就记一句线索，不升级成专项验证。\n"
+                "自动渗透只补「能力目录里没有的类型」：GraphQL 内省与批量查询、反序列化、"
+                "缓存投毒、文件上传、业务逻辑与金额越权、Actuator / Swagger / Druid 这类管理面未授权、"
+                "组件已知漏洞入口。\n"
             )
         else:
             scope = (

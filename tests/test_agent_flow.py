@@ -788,6 +788,15 @@ async def test_shell_and_python() -> None:
     blocked = agent._tool_run_shell({"command": "rm -rf /"}, "admin")
     check("破坏性命令直接拒绝", blocked.get("ok") is False and "不可逆" in str(blocked.get("error")), str(blocked)[:160])
 
+    # 网络共享 / 资源管理器这类命令失败时弹的是 Windows 系统对话框，进程不退出也不输出，
+    # 整轮就卡在那一行——用户看到的就是「一直卡这」。直接拒掉，并说明替代做法
+    hang = agent._tool_run_shell({"command": r"dir \\srv\share"}, "admin")
+    check("会弹系统对话框的命令直接拒绝", hang.get("ok") is False and "卡死" in str(hang.get("error")), str(hang)[:160])
+    check("拒绝时说清怎么替代", "http_request" in str(hang.get("error")), str(hang.get("error"))[:200])
+    from mono.engine import shell as shell_mod
+
+    check("正常 curl 不被误伤", shell_mod.blocked_reason("curl http://example.com") == "")
+
     no_cmd = agent._tool_run_shell({"command": ""}, "admin")
     check("空命令被拒", no_cmd.get("ok") is False)
 
@@ -799,6 +808,15 @@ async def test_http_request_tool() -> None:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
+            if "/blocked" in self.path:
+                body = "请求被拦截".encode("utf-8")
+                self.send_response(429)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("cf-ray", "8a1b2c3d4e5f-SIN")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             body = b'{"ok":true,"echo":"mono"}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -840,6 +858,18 @@ async def test_http_request_tool() -> None:
 
         dead = agent._tool_http_request({"url": "http://127.0.0.1:1/none"}, "admin")
         check("连不上给出错误不抛异常", dead.get("ok") is False and "失败" in str(dead.get("error")), str(dead)[:160])
+
+        # 被 WAF 拦住时：平台要认出来、自动降速、并拒绝原样重发同一载荷
+        packet = str(got.get("request_packet") or "")
+        check("带浏览器基础头", "Accept-Language" in packet and "Accept: */*" in packet, packet[:240])
+        blocked = agent._tool_http_request({"url": f"http://127.0.0.1:{port}/blocked?x=1"}, "admin")
+        check("认出 WAF 拦截", blocked.get("waf_suspected") is True, str(blocked)[:200])
+        check("说清被什么挡的", "429" in str(blocked.get("waf_reason")) or "cf-ray" in str(blocked.get("waf_reason")), str(blocked.get("waf_reason")))
+        check("被拦后自动降速", int(blocked.get("slow_down_ms") or 0) >= 800, str(blocked.get("slow_down_ms")))
+        again = agent._tool_http_request({"url": f"http://127.0.0.1:{port}/blocked?x=1"}, "admin")
+        check("同一载荷不原样重发", again.get("ok") is False and again.get("repeated") is True, str(again)[:200])
+        check("重发被拒时说清怎么换思路", "WAF" in str(again.get("retry_hint")), str(again.get("retry_hint"))[:160])
+        check("普通请求不受影响", agent._tool_http_request({"url": f"http://127.0.0.1:{port}/api/status"}, "admin").get("status") == 200)
     finally:
         server.shutdown()
 
@@ -2364,6 +2394,46 @@ async def test_capability_ledger() -> None:
         save_enabled(prev)
 
 
+async def test_ledger_never_self_stops() -> None:
+    """能力没验完之前，平台不许自己收口。
+
+    复现用户场景：勾了能力、只测了一部分，模型已经想写结论收尾。
+    旧行为是「步数用完 / 调用次数用完 → 直接汇总」，台账还差几项就断在半路，
+    用户看到的就是「任务没完成就中断了」。现在这两种「用完」都只是续一段，
+    一直续到每项都有结论，或者撞到 1200 步 / 6 小时那条硬上限。
+    """
+    prev = enabled_keys()
+    save_enabled(["idor", "unauthorized"])
+    sid = new_session("ledger-no-stop")
+    say(sid, "把 https://t.example.com 的接口按能力清单全测一遍")
+    old_budget = agent.step_budget
+    old_round = agent.round_step_budget
+    old_steps = agent.LEDGER_HARD_STEPS
+    agent.step_budget = lambda: 2
+    agent.round_step_budget = lambda pending=0: 2  # 只给两步预算，逼它撞预算
+    agent.LEDGER_HARD_STEPS = 10  # 硬上限也压低，测试别真的跑上千步
+    try:
+        events = await run(
+            [reply("已经看过了，没有更多可测的。"), reply("收工。"), reply("这一轮到此为止。")],
+            sid,
+        )
+    finally:
+        agent.step_budget = old_budget
+        agent.round_step_budget = old_round
+        agent.LEDGER_HARD_STEPS = old_steps
+        save_enabled(prev)
+
+    statuses = " ".join(str(e.get("message") or "") for e in find(events, "status"))
+    progress = " ".join(str(e.get("content") or "") for e in find(events, "progress"))
+    turns = find(events, "_llm_messages")
+    calls = len(turns[0]["data"]) if turns else 0
+    check("预算用完先续一段，不是收口", "台账还剩" in statuses, statuses[:250])
+    check("模型想收尾会被推回去", "还没验完" in (statuses + progress), (statuses + progress)[:250])
+    check("预算只有两步时实际跑得更多", calls > 2, f"{calls} 次模型调用")
+    check("真要停也只停在硬上限并说明还剩几项", "硬上限" in statuses, statuses[:300])
+    check("被顶住也照常给出结论", bool(find(events, "message")), str(kinds(events))[:200])
+
+
 async def test_capability_user_prompt() -> None:
     """用户提示：写进上下文、催测时一并交下去，上报前必须先读到才记账。"""
     from mono.engine import capabilities, coverage
@@ -2452,6 +2522,10 @@ async def test_coverage_blocks_finish() -> None:
     agent.dispatch_tool = stub  # type: ignore[assignment]
     prev = enabled_keys()
     save_enabled(["idor", "unauthorized"])
+    # 现在「台账没满就不许收口」是硬规矩，步数用完只会续一段，跑到 1200 步才硬停。
+    # 这条用例验证的是「一直推、推到有结论为止」，把硬上限压低，省掉上千步的空转。
+    old_hard = agent.LEDGER_HARD_STEPS
+    agent.LEDGER_HARD_STEPS = 14
     sid = new_session("cov-block")
     say(sid, "测一下 https://t.example/ 的安全性，重点看数据泄露、控制权限和实际危害")
     calls = [
@@ -2489,6 +2563,7 @@ async def test_coverage_blocks_finish() -> None:
         check("全部有结论时给交付结论", "全部有结论" in line and "任务未完成" not in line, line)
     finally:
         agent.dispatch_tool = original  # type: ignore[assignment]
+        agent.LEDGER_HARD_STEPS = old_hard
         save_enabled(prev)
 
 
@@ -2502,6 +2577,9 @@ async def test_coverage_gate() -> None:
     agent.dispatch_tool = stub  # type: ignore[assignment]
     prev = enabled_keys()
     save_enabled(["idor", "unauthorized"])
+    # 同上：台账没满时平台不按预算收口，硬上限压低才不会空转上千步
+    old_hard = agent.LEDGER_HARD_STEPS
+    agent.LEDGER_HARD_STEPS = 12
     sid = new_session("cov-gate")
     say(sid, "测一下 https://t.example/ 的安全性，重点看数据泄露、控制权限和实际危害")
     calls = [
@@ -2562,6 +2640,7 @@ async def test_coverage_gate() -> None:
         )
     finally:
         agent.dispatch_tool = original  # type: ignore[assignment]
+        agent.LEDGER_HARD_STEPS = old_hard
         save_enabled(prev)
     tracer2 = find(events2, "_llm_messages")
     prompts2 = "\n".join(
@@ -2729,6 +2808,7 @@ async def main() -> int:
     await test_early_finish_pushed_back()
     await test_axes_gate()
     await test_capability_ledger()
+    await test_ledger_never_self_stops()
     await test_capability_user_prompt()
     await test_coverage_gate()
     await test_coverage_blocks_finish()

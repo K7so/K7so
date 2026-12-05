@@ -377,6 +377,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "safe_mode": "true",
     "max_concurrency": "24",
     "request_timeout": "8",
+    # 同一目标两次请求之间的最小间隔（秒）：默认 0.6，批量探测与对话请求共用。
+    # 目标站前面的 WAF 会先按频率拦，留间隔比事后换编码更省事。
+    "request_gap": "0.6",
     "user_agent": DEFAULT_USER_AGENT,
     "sensitive_path_checks": "true",
     "ai_enabled": "true",

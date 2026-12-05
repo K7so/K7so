@@ -39,6 +39,7 @@ from .capabilities import (
     ask_enabled,
     auto_pentest_enabled,
     context_text as capabilities_context,
+    disabled_items,
     enabled_items,
     enabled_keys,
     get_hints as capability_hints,
@@ -150,6 +151,12 @@ DIGEST_RESPONSE_CHARS = 700
 # 只对「结论太薄 / 三个方向没说清」这类质量问题生效；能力台账没满时不受它限制——
 # 用户定死了「所有模型能力测完才算结束」，所以那一类要一直推，推到有结论为止。
 MAX_COVERAGE_PUSHES = 8
+# 台账推回的硬上限：即使能力没验完，推了这么多次也强制收口。
+# 没有这道阀，模型一直不调工具时循环会跑满 LEDGER_HARD_STEPS（1200 轮），
+# 把最早的「承上」进度裁掉、也让去重逻辑永远等不到最终正文。
+# 80 = 一轮最多验 80 项（每项推回一次），远小于 CHAT_KEEP_MESSAGES=600，
+# 不会把最早的进度裁掉；也够 30 项能力清单一轮跑完。
+MAX_LEDGER_PUSHES = 80
 
 
 def forget_session_findings(session_id: int) -> None:
@@ -793,15 +800,18 @@ AUTO_PENTEST_SYSTEM_NOTE = """
 
 【开关覆盖 · 自动渗透已开启】第 8 条按下面这段执行，其余规则不变：
 1. 「模型能力」页勾选的每一项仍然必须有结论，这一条不放宽；
-2. 清单之外的漏洞类型**也要测**：只要前端代码、响应头、接口形态里能看到入口，就正常发包验证，
+2. 「能力目录里没有的类型」**也要测**：只要前端代码、响应头、接口形态里能看到入口，就正常发包验证，
    例如 GraphQL 内省与批量查询、文件上传、反序列化、缓存投毒、业务逻辑与金额越权、
-   JWT / OAuth / SAML 配置、Actuator / Swagger / Druid 这类管理面未授权、组件已知漏洞入口；
-   第 8 条里「已下架、不要为它单独发包」的说法在本轮不适用；
-3. 清单外的类型验出问题：一律 record_finding 归档，标题里写清属于哪一类；
-   命中清单里存在但没勾选的项，也可以 report_capability 上报（平台照收，只是不计入交付门槛）；
-4. 仍然只写进「加固建议」、不进漏洞清单的低价值项：CORS 宽松、缺安全响应头、纯版本指纹、
+   Actuator / Swagger / Druid 这类管理面未授权、组件已知漏洞入口；
+3. **能力目录里存在、但用户没勾的项，一律不测**——那是用户明确关掉的，不是「还没轮到」。
+   典型误判：关掉「开放重定向」还去试 `?service=` / `?redirect=`；关掉「目录爆破」还去跑字典。
+   这类项只在顺手撞见时记一句线索，不为它单独发包、不做专项验证。关掉了哪些项，
+   系统消息里的能力快照会列出来，照着那张表避让。
+4. 清单外的类型验出问题：一律 record_finding 归档，标题里写清属于哪一类；
+   命中「目录里有但没勾」的项，可以 report_capability 上报（平台照收，只是不计入交付门槛）；
+5. 仍然只写进「加固建议」、不进漏洞清单的低价值项：CORS 宽松、缺安全响应头、纯版本指纹、
    目录索引、Source Map 暴露。这几类不要为它单独发包，也不要升成漏洞；
-5. 广度动作（端口、目录、子域）只在能顺着它收敛出一个结论时做，不为凑数量而扫。
+6. 广度动作（端口、目录、子域）只在能顺着它收敛出一个结论时做，不为凑数量而扫。
 红线不变：只做只读验证，不写改删数据、不压测、不爆破、不横向。"""
 
 
@@ -1953,12 +1963,13 @@ def _tool_list_capabilities(args: dict, username: str) -> dict:
         for item in weighted_items()
     ]
     scope_note = (
-        "自动渗透已开启：**清单是底线，不是边界**。上面这些项都必须有结论，"
-        "同时清单之外的漏洞类型也要按目标真实暴露面主动测——例如 GraphQL 内省与批量查询、"
-        "文件上传、反序列化、缓存投毒、业务逻辑/金额越权、JWT/OAuth/SAML 配置、"
-        "Actuator / Swagger / Druid 这类管理面未授权、组件已知漏洞入口。"
+        "自动渗透已开启：上面这些项都必须有结论。"
+        "它只补**能力目录里没有的类型**——例如 GraphQL 内省与批量查询、文件上传、反序列化、"
+        "缓存投毒、业务逻辑/金额越权、Actuator / Swagger / Druid 这类管理面未授权、组件已知漏洞入口。"
+        "**目录里存在但没勾的项不测**：那是用户明确关掉的（见返回里的 not_selected），"
+        "顺手撞见记一句线索即可，不为它单独发包。"
         "验出问题直接 record_finding 归档，标题里写清属于哪一类；"
-        "命中清单里存在但没勾选的项，也可以 report_capability 上报（平台照收，不计入交付门槛）。"
+        "命中「目录里有但没勾」的项，可以 report_capability 上报（平台照收，不计入交付门槛）。"
         "仍然不进漏洞清单的低价值项：CORS 宽松、缺安全响应头、纯版本指纹、目录索引、Source Map 暴露。"
     ) if auto else (
         "只在上述已勾选能力范围内工作；未勾选的能力不要主动探测。"
@@ -1978,6 +1989,10 @@ def _tool_list_capabilities(args: dict, username: str) -> dict:
             for item in items
         ],
         "user_prompts": hints,
+        # 目录里有、但用户没勾的项：明确不测，自动渗透也不碰
+        "not_selected": [
+            {"key": item["key"], "name": item["name"]} for item in disabled_items()
+        ],
         "testing_order": order,
         "switches": data["switches"],
         "auto_pentest": auto,
@@ -3794,7 +3809,9 @@ def _tool_http_request(args: dict, username: str) -> dict:
     # 用户硬性要求：结论要写清「怎么一步一步打出来的」。这一步连同报文一起记下来，
     # 归档时按时间顺序挂到那条漏洞上，收尾清单就能照着讲。
     _note_step(url, result, str(args.get("note") or ""))
-    hint = retry_hint(result)
+    # WAF / 限流那条：出口已经写好了「停手、别换编码重放」的专用提示，
+    # 这里不要再被通用的「换编码再试」覆盖掉。
+    hint = "" if result.get("waf_suspected") else retry_hint(result)
     if hint:
         # 放在结果里，模型下一次看工具结果就会被这句顶到眼前
         result = {**result, "retry_hint": hint}
@@ -3805,21 +3822,23 @@ def _tool_http_request(args: dict, username: str) -> dict:
 # 为什么写在这里而不是只写在系统提示词里：模型看提示词是「开跑前看一眼」，
 # 看工具结果是「刚失败、正要不试了」的那一瞬——后者才是它真正会读的时候。
 RETRY_HINT_BASE = (
-    "这个请求没成功，别直接记成「走不通」。先判断原因，再换一种写法重发："
+    "这个请求没成功，别直接记成「走不通」。先判断原因，再换一种写法重发一次："
     "参数位置（query / body / header / path）、参数类型（字符串/数字/布尔/数组）、"
-    "编码（URL / 双重 URL / Unicode / Base64）、请求方法（GET/POST/PUT/PATCH）、"
-    "Content-Type（json / form / multipart）、鉴权头与必填字段/签名/时间戳、路径大小写。"
+    "请求方法（GET/POST/PUT/PATCH）、Content-Type（json / form / multipart）、"
+    "鉴权头与必填字段/签名/时间戳、路径大小写。"
+    "但**不要**用「双重 URL / Unicode / Base64」这类编码变体去反复重放同一个载荷："
+    "那是 WAF 最容易认出来的特征，除了把 IP 封得更久，没有任何收益。"
 )
 
 RETRY_HINT_BY_STATUS = {
     400: "400 多半是参数名、参数格式或 Content-Type 不对：把前端 JS 里读到的字段名与类型抄准，表单与 JSON 互换再试一次。",
     401: "401 是没认出来身份：补上 Cookie / Authorization，或换成另一个角色已登录的凭据再发；同一路径换 GET/POST 也常能绕开鉴权中间件。",
-    403: "403 是认出来了但不让干：换一个权限更高的身份、把参数从 body 挪到 query、去掉多余的自定义头（有些 WAF 认头）、换等价路径（/api/v1/x ↔ /api/x、大小写、末尾斜杠）再试。",
+    403: "403 分两种：应用层拒绝（换一个权限更高的身份、把参数从 body 挪到 query，再试一次就够）和 WAF 拦截（响应头有 cf-ray / x-waf，或返回的就是拦截页）。看到 WAF 特征立刻停手：同一载荷别再换编码重放，记 blocked 并写清被什么挡住——继续打只会延长 IP 封禁。",
     404: "404 多半是路径或方法不对：对照前端 JS 里的真实路由，试带/不带版本前缀、带/不带末尾斜杠、换请求方法。",
     405: "405 是方法不对：按前端实际用法换 GET/POST/PUT/DELETE，注意有些接口用 POST 模拟 GET。",
     415: "415 是 Content-Type 不认：在 application/json、x-www-form-urlencoded、multipart/form-data 之间换。",
     422: "422 是参数校验没过：补必填字段、修正类型（数字别写成字符串）、把嵌套对象拆平再试。",
-    429: "429 是被限流：放慢节奏、换一个出口（如果有多个入口域名），不要继续高频打。",
+    429: "429 是被限流：平台已自动把对该主机的请求间隔放慢、并拒绝原样重发同一载荷。这一项先跳到别的入口，过几分钟再回来，不要高频重试。",
     500: "500 可能是参数触发了异常分支：换一组更小/更规范的值，去掉可疑字符再试；仍然 500 说明这条路本身有问题。",
     502: "502/503/504 是网关或上游的问题：稍等重试一次，换 Host 头或换 http/https 再试。",
 }
@@ -3865,7 +3884,7 @@ def retry_hint(result: dict) -> str:
     if not specific and 300 <= code < 400:
         specific = "3xx 是跳转：注意是否被踢回登录页——如果是，说明这条路径需要身份，换成带凭据的请求再试。"
     if not specific and code >= 400:
-        specific = "换参数位置、类型与编码各试一次，再决定这条路是不是真的走不通。"
+        specific = "换参数位置与类型各试一次，再决定这条路是不是真的走不通；不要用编码变体反复重放同一载荷。"
     return f"{specific}{RETRY_HINT_BASE}{RETRY_HINT_TAIL}"
 
 
@@ -5142,6 +5161,9 @@ NEXT_ROUND_PROMPT = (
     "3. 每做完一类播一句进展，写清楚验了什么、结果如何。\n"
     "4. 只有下面三种情况可以停：能力清单里该测的都测过、目标明确挡住了（401/403/WAF 统一拦截）、\n"
     "   或者三个方向都已经有结论（不是「还没验」，而是「验过，有/没有」）。除此之外都不算结束。\n"
+    "5. 被 WAF / 限流挡住（429、cf-ray、拦截页）时，平台会自动放慢对该主机的请求、并拒绝原样重发；\n"
+    "   你别再换编码（双重 URL / Unicode / Base64）重放同一个载荷，那只会把 IP 封得更久。\n"
+    "   换入口或直接记 blocked 写清「被 WAF 拦截」，这也算有结论。\n"
     "红线不变：只做只读验证，不写改删数据、不压测、不爆破、不横向。"
 )
 
@@ -5833,6 +5855,11 @@ async def _run_agent(
             return 0
 
     budget = 3 if asking else round_step_budget(_pending_left())
+    # 软预算只是「先按这么多步估」，不是收口的理由：台账还剩项时会一段段往后续，
+    # 一直续到 LEDGER_HARD_STEPS / LEDGER_HARD_SECONDS 的硬上限为止。
+    budget_left = budget
+    # 台账没清空时把硬上限撑到底，循环本身不会因为「预算用完」提前退出
+    loop_cap = LEDGER_HARD_STEPS if ledger_gate else budget
     max_calls = max(30, budget * 2)
     step_tools = QUESTION_TOOLS if asking else TOOL_SPECS
 
@@ -5872,7 +5899,24 @@ async def _run_agent(
         # 判据三条，命中任一条就要补完再收口：
         #   ① 勾了能力却没验完（最硬）；② 只动手了几次、一条没归档（结论太薄）；
         #   ③ 三个方向缺两个以上（只在一个面上打转）。
-        # 用户只是让看一眼、查个状态，不该被按「渗透测试没做够」推回去
+        # 用户只是让看一眼、查个状态，不该被按「渗透测试没做够」推回去。
+        # 但「台账没验完」例外：这是用户定死的硬规矩——能力没测完之前不许收口。
+        # 不过推了 MAX_LEDGER_PUSHES 次还在原地踏步（模型不调工具、不发包），
+        # 再推下去只是空转：此时强制收口，把「还剩 N 项」写进台账行让用户看到。
+        if ledger_gap:
+            if coverage_pushes >= MAX_LEDGER_PUSHES:
+                return ""
+            text = coverage.next_batch_prompt(session_id, batch=3) or ""
+            if text:
+                missing = missing_axes(conclusion)
+                if missing:
+                    text += f"\n结论里还差这几个方向的说法：{'、'.join(missing)}。"
+                if coverage_pushes >= MAX_COVERAGE_PUSHES:
+                    text += (
+                        f"\n这是第 {coverage_pushes + 1} 次被推回：平台不会因为你写了结论就算测完。"
+                        "现在不要写总结，直接调用 http_request 开始测上面点名的第一项。"
+                    )
+                return text
         if not testing_task:
             return ""
         # 没打过任何目标地址（本地统计、看平台状态这类活）不适用：别把普通任务也推回去。
@@ -5897,9 +5941,10 @@ async def _run_agent(
                     "【平台提醒：自动渗透已开启，清单外的漏洞类型还没过一遍】\n"
                     "上面勾选的能力确实都有结论了，但这一轮到此为止只完成了「清单内」的部分。\n"
                     "现在花一轮做广度检查，做完就可以收尾：\n"
-                    "1. 回看你已经抓到的前端 JS、响应头、接口清单，找出清单没覆盖但明显有入口的东西——\n"
-                    "   GraphQL 内省与批量查询、文件上传、反序列化、缓存投毒、业务逻辑/金额越权、\n"
-                    "   JWT/OAuth/SAML 配置、Actuator / Swagger / Druid 这类管理面未授权、组件已知漏洞入口；\n"
+                    "1. 回看你已经抓到的前端 JS、响应头、接口清单，只找**能力目录里没有的类型**——\n"
+                    "   GraphQL 内省与批量查询、反序列化、缓存投毒、文件上传、业务逻辑/金额越权、\n"
+                    "   Actuator / Swagger / Druid 这类管理面未授权、组件已知漏洞入口；\n"
+                    "   **目录里有但用户没勾的项一律不碰**（比如关掉开放重定向就别去试 ?service= / ?redirect=）；\n"
                     "2. 每个有入口的点真的发一次请求确认，别只写「建议测」；\n"
                     "3. 验出问题用 record_finding 归档（标题写清类别），没有问题的也在结论里写一句「看过、无问题」；\n"
                     "4. 这一轮确实没有清单外的入口可测，就直接说「清单外未发现可测入口」并收尾。\n"
@@ -5907,6 +5952,8 @@ async def _run_agent(
                 )
             return ""
         if ledger_gap:
+            if coverage_pushes >= MAX_LEDGER_PUSHES:
+                return ""
             text = coverage.next_batch_prompt(session_id, batch=3)
             if text:
                 if missing:
@@ -6028,10 +6075,24 @@ async def _run_agent(
     ack_pending = False
     turn_started = time.monotonic()
     turn_cap = TURN_MAX_SECONDS
-    for step in range(budget):
+    for step in range(loop_cap):
         if stopped():
             yield cancel_event()
             return
+        # 软预算用完不是收口信号：台账还剩项就再续一段，接着测。
+        # 以前这里直接掉到「轮次用完 → 汇总收口」，表现出来就是「能力没测完就断了」。
+        if step >= budget_left:
+            left_more = _pending_left()
+            if not left_more:
+                break
+            budget_left = min(
+                budget_left + 12 + left_more * LEDGER_STEPS_PER_ITEM, LEDGER_HARD_STEPS
+            )
+            max_calls = max(max_calls, executed_calls + max(24, left_more * 2))
+            yield {
+                "type": "status",
+                "message": f"台账还剩 {left_more} 项没验，这一轮不在这里收口，接着测…",
+            }
         # 单轮跑太久就先收口：用户要的是结论，不是无限往下挖。
         # 例外：台账里还有没验的项——这时候收口就是「把活推给下一轮」，用户不接受，
         # 所以按 15 分钟一段往后延，直到验完或到兜底时长。
@@ -6450,8 +6511,14 @@ async def _run_agent(
                 cache[dedupe_key] = compact
                 slots[slot_index] = compact
                 if executed_calls >= max_calls:
-                    hard_stop = True
-                    break
+                    # 调用次数上限同样不能凌驾于台账之上：一步并发 2-3 个动作时，
+                    # 次数会先于步数用完，那时候收口就又是「能力没测完就断」。
+                    left_calls = _pending_left()
+                    if left_calls:
+                        max_calls = executed_calls + max(24, left_calls * 2)
+                    else:
+                        hard_stop = True
+                        break
             if parallel_batch:
                 async def _run_one(item: dict[str, Any]) -> Any:
                     try:
@@ -6755,6 +6822,26 @@ async def _run_agent(
             async for event in flush_text(total_text or content):
                 yield event
             yield {"type": "message", "role": "assistant", "content": content}
+        elif finish_reason == "length" and _pending_left():
+            # 输出被长度截断，但台账还没验完：这一轮不算结束，也不把半截正文当结论发出去。
+            # 让它换个短说法继续测下一项——「额度用完」不是「能力测完」。
+            left_len = _pending_left()
+            yield {
+                "type": "status",
+                "message": f"输出被长度截断，台账还剩 {left_len} 项，换成简短播报接着测…",
+            }
+            messages.append({"role": "assistant", "content": (total_text or "").strip()[:2000] or "…"})
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"【平台提示】你上一条输出被长度上限截断了，但能力清单里还剩 {left_len} 项没有结论。"
+                        "这一轮不能收尾：不要再写长文，每条进展控制在一句话内，"
+                        "直接调用 http_request 测下一项，拿到结果后用 report_capability 登记。"
+                    ),
+                }
+            )
+            continue
         elif finish_reason == "length":
             body = (total_text or "").strip()
             if body:
@@ -6805,7 +6892,18 @@ async def _run_agent(
         return
 
     # 轮次用完（或连续空转被提前拦下）不等于失败：不再调工具，强制基于已有结果收口
-    if hard_stop:
+    left_end = _pending_left()
+    if left_end:
+        # 只有真到了硬上限（步数 / 时长）才会走到这里：这一轮是被天花板顶住的，
+        # 结论照给，但把「还剩几项」说清楚，自动继续会从这里接上
+        yield {
+            "type": "status",
+            "message": (
+                f"已到 {LEDGER_HARD_STEPS} 步 / {LEDGER_HARD_SECONDS // 3600} 小时的硬上限，"
+                f"台账还剩 {left_end} 项；先把已拿到的结论交出来，剩下的自动继续接着测…"
+            ),
+        }
+    elif hard_stop:
         yield {"type": "status", "message": "正在按执行记录整理答案…"}
     else:
         yield {

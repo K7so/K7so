@@ -191,7 +191,9 @@ def next_batch_prompt(session_id: int, batch: int = 3) -> str:
     rest = summary(session_id)
     if auto_pentest_enabled():
         scope = (
-            "自动渗透已开启：上面这几项必须验，清单之外看到可测的类型也一起测，"
+            "自动渗透已开启：上面这几项必须验；它只补「能力目录里没有的类型」"
+            "（GraphQL、反序列化、缓存投毒、上传、业务逻辑等）。"
+            "**目录里有但用户没勾的项不要测**——关掉哪一类就是不要哪一类。"
             "验出问题照样归档（清单外的发现不计入这里的台账，但必须写进结论）。\n"
         )
     else:

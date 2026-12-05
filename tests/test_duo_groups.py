@@ -278,7 +278,7 @@ check("换组会落库", "function duoMoveLane(" in js and "body: { group: targe
 check("移出组前先问一句", "function duoLeaveLane(" in js and "移出" in js)
 check("左轨按组分组显示", "duo-group-head" in js and ".duo-group {" in css)
 check("空组给一句说明", "duo-group-empty" in css and "还没有模型" in js)
-check("单模型组标注单独干活", "duo-group-solo" in css)
+check("单模型组不再标单独干活", "duo-group-solo" not in css and "只有一个模型，不会产生对话" not in js)
 check("加模型的按钮有样式", ".duo-add" in css and ".duo-lane-name" in css)
 check("栏名可点可改", ".duo-lane-name" in css and "cursor: pointer" in css)
 check("下发时按组算目标", "duoLaneKeys()" in js)

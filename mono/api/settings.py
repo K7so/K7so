@@ -19,7 +19,7 @@ from .deps import get_current_user
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 ALLOWED = {
-    "safe_mode", "max_concurrency", "request_timeout", "user_agent",
+    "safe_mode", "max_concurrency", "request_timeout", "request_gap", "user_agent",
     "sensitive_path_checks", "ai_enabled", "memory_path", "work_dir",
 }
 BOOL_KEYS = {"safe_mode", "sensitive_path_checks", "ai_enabled"}
@@ -30,6 +30,7 @@ class SettingsIn(BaseModel):
     safe_mode: bool | None = None
     max_concurrency: int | None = None
     request_timeout: float | None = None
+    request_gap: float | None = None
     user_agent: str | None = None
     sensitive_path_checks: bool | None = None
     ai_enabled: bool | None = None
@@ -56,6 +57,7 @@ async def read_settings():
             "ai_enabled": settings.get("ai_enabled", "true") in ("1", "true", "yes", "on"),
             "max_concurrency": int(_num("max_concurrency", 24)),
             "request_timeout": _num("request_timeout", 8),
+            "request_gap": _num("request_gap", 0.6),
             "authorization_mode": "disclaimer",
         }
     )
@@ -85,6 +87,8 @@ async def update_settings(payload: SettingsIn, user=Depends(get_current_user)):
             values[key] = str(max(2, min(int(value), 128)))
         elif key == "request_timeout":
             values[key] = str(max(1, min(float(value), 60)))
+        elif key == "request_gap":
+            values[key] = str(max(0.0, min(float(value), 5.0)))
         elif key in PATH_KEYS:
             text = str(value).strip()
             if key == "work_dir" and text:

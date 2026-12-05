@@ -2133,6 +2133,7 @@ async function loadSettings() {
   $("#s-ai-enabled").checked = !!settings.ai_enabled;
   $("#s-concurrency").value = settings.max_concurrency || 24;
   $("#s-timeout").value = settings.request_timeout || 8;
+  $("#s-gap").value = settings.request_gap ?? 0.6;
   $("#s-user-agent").value = settings.user_agent || "";
 }
 
@@ -2143,6 +2144,7 @@ $("#settings-save").addEventListener("click", async () => {
     ai_enabled: $("#s-ai-enabled").checked,
     max_concurrency: Number($("#s-concurrency").value),
     request_timeout: Number($("#s-timeout").value),
+    request_gap: Number($("#s-gap").value),
     user_agent: $("#s-user-agent").value.trim(),
   };
   try {

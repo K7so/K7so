@@ -187,6 +187,9 @@ async def test_brief_injected_each_round() -> None:
         rows = [str(r["content"]) for r in conn.execute(
             "SELECT content FROM chat_messages WHERE session_id=? AND role='progress'", (sid,)
         ).fetchall()]
+    # DEBUG: 看落库到底有什么
+    print(f"  DEBUG rows={len(rows)}: {[r[:40] for r in rows]}")
+    print(f"  DEBUG progress events: {[e.get('content','')[:40] for e in progress]}")
     check("承上摘要落库可见", any(line.startswith("承上：") for line in rows), str(rows)[:160])
 
     # 第一轮（没有历史）不该塞承上：那是还没发生的事
