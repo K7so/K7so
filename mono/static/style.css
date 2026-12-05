@@ -1336,30 +1336,6 @@ td.mono-cell, td .mono { font-size: 14px; }
 .confirm-state.approved { color: var(--accent); }
 .chat-bubble strong { color: #ffffff; font-weight: 700; background: linear-gradient(180deg, transparent 62%, rgba(53,214,240,.22) 62%); }
 
-/* 实时漏洞卡：模型一归档就在这里冒出来，比进度小字更值得看 */
-.chat-finding {
-  border: 1px solid rgba(53,214,240,.34); border-left: 3px solid var(--accent);
-  background: linear-gradient(180deg, rgba(53,214,240,.07), rgba(53,214,240,.02));
-  padding: 12px 15px; display: grid; gap: 8px; max-width: 820px;
-}
-.chat-finding.hit-critical, .chat-finding.hit-high { border-color: rgba(53,214,240,.55); border-left-color: var(--accent); }
-.chat-finding.hit-medium { border-left-color: rgba(90,160,220,.8); border-color: var(--line-strong); }
-.chat-finding.hit-low, .chat-finding.hit-info { border-left-color: #35506a; border-color: var(--line); background: #061019; }
-.chat-finding-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.chat-finding-head strong { font-size: 15px; font-weight: 650; line-height: 1.5; color: var(--white); background: none; }
-.chat-finding-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.chat-finding-url { font-size: 10.5px; color: var(--dim); word-break: break-all; }
-/* 卡片右下角的两个小动作：详情走弹窗，删除直接删这一条 */
-.chat-finding-actions { display: flex; gap: 6px; justify-content: flex-end; }
-.chat-finding-btn {
-  font: inherit; font-size: 11px; letter-spacing: .04em; cursor: pointer;
-  padding: 3px 10px; border-radius: 3px; color: var(--muted);
-  border: 1px solid var(--line); background: rgba(255,255,255,.02);
-}
-.chat-finding-btn:hover { color: var(--white); border-color: var(--line-strong); background: rgba(255,255,255,.05); }
-.chat-finding-btn.danger { color: #ff8ba0; border-color: rgba(255,139,160,.35); }
-.chat-finding-btn.danger:hover { color: #ffb3c1; border-color: rgba(255,139,160,.6); background: rgba(255,139,160,.1); }
-
 /* ============================================================
    空会话引导 + 选择题卡片
    ============================================================ */
