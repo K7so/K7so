@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>K7so // Agent 自动化渗透测试平台</title>
-<link rel="stylesheet" href="/static/style.css?v=20261205a">
+<link rel="stylesheet" href="/static/style.css?v=20261205b">
 </head>
 <body>
 
@@ -168,6 +168,10 @@
             <div class="duo-lane-head">
               <button class="duo-lane-name" id="duo-a-name" type="button" title="点一下改这一栏的名字">模型A</button>
               <select class="input duo-model" id="duo-a-model" aria-label="模型A 的模型"></select>
+              <span class="duo-domain" id="duo-a-domain" title="这一栏正在测哪个域名：任务里点了名就立刻显示，发包后跟着实际目标走">
+                <span class="duo-domain-k">当前测试</span>
+                <span class="duo-domain-v">—</span>
+              </span>
               <span class="duo-state" id="duo-a-state">选模型</span>
               <button class="duo-gear" id="duo-a-gear" type="button" aria-label="模型A 的设置" aria-expanded="false" title="这一栏的设置：开关 / 记忆 / 停止 / 清空"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
               <div class="duo-lane-menu hidden" id="duo-a-menu">
@@ -214,6 +218,10 @@
             <div class="duo-lane-head">
               <button class="duo-lane-name" id="duo-b-name" type="button" title="点一下改这一栏的名字">模型B</button>
               <select class="input duo-model" id="duo-b-model" aria-label="模型B 的模型"></select>
+              <span class="duo-domain" id="duo-b-domain" title="这一栏正在测哪个域名：任务里点了名就立刻显示，发包后跟着实际目标走">
+                <span class="duo-domain-k">当前测试</span>
+                <span class="duo-domain-v">—</span>
+              </span>
               <span class="duo-state" id="duo-b-state">选模型</span>
               <button class="duo-gear" id="duo-b-gear" type="button" aria-label="模型B 的设置" aria-expanded="false" title="这一栏的设置：开关 / 记忆 / 停止 / 清空"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
               <div class="duo-lane-menu hidden" id="duo-b-menu">
@@ -264,7 +272,6 @@
               <span class="hint" id="duo-peer-count">0 条</span>
               <button class="btn ghost small" id="duo-notes-clear" type="button" title="只清协同记录，两栏各自的对话不动">清空</button>
             </div>
-            <div class="duo-files" id="duo-files"></div>
             <div class="duo-peer-list" id="duo-peer-list">
               <p class="duo-peer-empty">同一组的模型互相交代的事会出现在这里：谁把什么告诉了谁、对方接没接。</p>
             </div>
@@ -659,7 +666,7 @@
 
 <div id="modal-root"></div>
 <div id="toast" class="toast"></div>
-<script src="/static/app.js?v=20261205a"></script>
-<script src="/static/duo.js?v=20261205a"></script>
+<script src="/static/app.js?v=20261205b"></script>
+<script src="/static/duo.js?v=20261205b"></script>
 </body>
 </html>

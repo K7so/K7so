@@ -72,6 +72,35 @@ with db() as conn:
     hit_l = conn.execute("SELECT COUNT(*) AS n FROM chat_messages WHERE session_id=?", (sid_l,)).fetchone()["n"]
 check("任务只落在 P 组的对话里", int(hit_p) == 1 and int(hit_l) == 0, f"P={hit_p} L={hit_l}")
 
+# ---------------- 二·B、栏头的「当前测试域名」各记各的 ----------------
+
+from mono.engine import agent as agent_engine  # noqa: E402
+from mono.engine.agent import _TOOL_SESSION  # noqa: E402
+
+try:
+    chat_api._auto_loop = lambda sid, name, provider: iter(())
+    chat_api.start_run = lambda sid, events: None
+    asyncio.run(chat_api.pair_say(
+        int(p_pair["id"]), chat_api.PairSayIn(lane="a", content="测试 https://p.example.com/login"), {"u": "admin"},
+    ))
+finally:
+    chat_api.start_run, chat_api._auto_loop = real_start, real_loop
+
+check("任务里点名的域名记在 P 栏", agent_engine.current_domain(sid_p) == "p.example.com",
+      agent_engine.current_domain(sid_p))
+check("L 栏不会被写上 P 的域名", agent_engine.current_domain(sid_l) == "", agent_engine.current_domain(sid_l))
+check("域名清单也按栏分开", "p.example.com" in agent_engine.domains_of(sid_p)
+      and agent_engine.domains_of(sid_l) == [])
+
+# 真实发包后往后追加，栏头跟着切到「正在打的那个」
+_TOOL_SESSION.set(sid_p)
+try:
+    agent_engine._note_domain("https://api.p.example.com/v1/users")
+finally:
+    _TOOL_SESSION.set(0)
+check("发包后当前域名换成正在打的那个", agent_engine.current_domain(sid_p) == "api.p.example.com",
+      agent_engine.current_domain(sid_p))
+
 # ---------------- 三、组间不通信 ----------------
 
 p_view = pairs.peers(p_pair, "a")
@@ -133,6 +162,15 @@ check("换组时丢掉上一组的栏", "DUO.lanes = {};" in js and "old.ctrl.ab
 check("空组的 tab 不会假切换", "组还没有模型" in js)
 check("下发前确认栏属于当前组", "keys = keys.filter((key) => liveKeys.includes(key));" in js)
 check("换组清掉上一组的草稿", "if (draft) draft.value = \"\";" in js and "if (bothDraft) bothDraft.value = \"\";" in js)
+check("旧组的事件流写不进新组", "if (owner && DUO.lanes[key] !== owner) return;" in js)
+check("换组先擦掉舞台上的旧对话", "stream.innerHTML = \"\";" in js and "chip.classList.remove(\"on\")" in js)
+check("域名按栏写回，不广播", "duoRenderDomain(key, data.domains[key])" in js)
+check("栏头有独立的域名位", "function duoRenderDomain(" in js and 'class="duo-domain"' in (ROOT / "mono/static/index.html").read_text(encoding="utf-8"))
+check("只有当前查看的那一栏整块亮", ".duo-tab-row.run:not(.active)" in css and ".duo-tab-row.active" in css)
+check("高亮连「···」一起框进去", ".duo-tab-more" in css and ".duo-tab-row.active .duo-tab-more" in css
+      and "function duoSyncTabRow(" in js and 'class="duo-tab-row${active ? " active"' in js)
+check("共享目录文件清单已删干净", "duoRenderFiles" not in js and "duo-files" not in css
+      and "duo-files" not in (ROOT / "mono/static/index.html").read_text(encoding="utf-8"))
 
 # 组内每个模型都能改 / 停 / 删
 check("左轨每个模型都有操作入口", "data-lane-more" in js and "function duoLaneMenu(" in js)

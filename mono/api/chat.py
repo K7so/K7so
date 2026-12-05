@@ -24,6 +24,9 @@ from ..engine.agent import (
     clear_auto_stop,
     clear_auto_stops,
     confirm_label,
+    current_domain,
+    declare_targets,
+    domains_of,
     decide_action,
     decide_choice,
     dispatch_tool,
@@ -1629,8 +1632,15 @@ async def pair_notes(pair_id: int, after: int = 0, user=Depends(get_current_user
         "notes": items,
         "last": int(items[-1]["id"]) if items else int(after),
         "budget": int(pair.get("peer_budget") or 0),
-        # 共享目录的实时清单：谁刚写了什么，界面和模型看到的是同一份
-        "files": shared.tree(int(pair["session_a"])),
+        # 每一栏各自在测哪个域名：只有自己栏的，不串组
+        "domains": {
+            slot: current_domain(int(session_id))
+            for slot, session_id in _lane_sessions(pair).items()
+        },
+        "domain_list": {
+            slot: domains_of(int(session_id))
+            for slot, session_id in _lane_sessions(pair).items()
+        },
         "running": {
             slot: agent_running(int(session_id)) for slot, session_id in _lane_sessions(pair).items()
         },
@@ -1672,6 +1682,8 @@ async def pair_say(pair_id: int, payload: PairSayIn, user=Depends(get_current_us
     started: dict[str, int] = {}
     for item in targets:
         session_id = sessions[item]
+        # 这句话点了名的目标先落到这一栏头上：栏头「当前测试」立刻有值，别的栏不受影响
+        declare_targets(int(session_id), content)
         # 这一栏用哪个模型：界面上选过就按选的那个跑，没选才退回默认
         provider = pairs.lane_model(pair, item) or (payload.provider or "")
         with db() as conn:

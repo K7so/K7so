@@ -45,6 +45,15 @@ function duoTabEl(key, pairId) {
   return null;
 }
 
+/* 高亮框画在整行上（含「···」）：按钮自己只管状态，行跟着按钮一起亮/闪/变暗 */
+function duoSyncTabRow(tab) {
+  const row = tab && tab.closest(".duo-tab-row");
+  if (!row) return;
+  row.classList.toggle("active", tab.classList.contains("active"));
+  row.classList.toggle("run", tab.classList.contains("run"));
+  row.classList.toggle("off", tab.classList.contains("off"));
+}
+
 /* 舞台里的栏是克隆出来的：a 那一节当模板，c~f 用它的结构生成，
    id / data-lane 全部换成自己的，事件再绑一次 */
 function duoEnsureLaneDom(slot) {
@@ -80,6 +89,9 @@ function duoLaneNew(key) {
     provider: "",
     modelName: "",
     messages: [],
+    // 这一栏自己在测的域名：按栏存，不跟组、不跟别的模型共用
+    domain: "",
+    domains: [],
     typing: "",
     typingAt: 0,
     seq: 0,
@@ -180,6 +192,7 @@ function duoShowLane(key, focus) {
     const on = tab.dataset.laneTab === want && Number(tab.dataset.pair || 0) === pairId;
     tab.classList.toggle("active", on);
     tab.setAttribute("aria-selected", String(on));
+    duoSyncTabRow(tab);
   });
   try { localStorage.setItem("duo.tab", want); } catch (error) { /* 隐身模式忽略 */ }
   // 藏起来的时候量不到高度，切回来要重新贴到底
@@ -288,11 +301,13 @@ function duoSetState(key) {
   if (stop) stop.classList.toggle("hidden", !(running && !off));
   // hidden 要跟着 className 一起写：整串覆盖会把隐藏状态冲掉
   chip.className = `duo-state${running ? " on" : ""}${ready ? "" : " hidden"}`;
+  duoRenderDomain(key);
   // 左轨跟着栏头一起变：谁知道谁在跑、谁被关掉，不用切过去看
   const tab = duoTabEl(key);
   if (tab) {
     tab.classList.toggle("run", running);
     tab.classList.toggle("off", off);
+    duoSyncTabRow(tab);
   }
   if (tab) {
     const tabState = tab.querySelector(".duo-tab-state");
@@ -591,8 +606,11 @@ function duoTrim(key) {
   }
 }
 
-function duoEvent(key, event) {
-  const lane = DUO.lanes[key];
+function duoEvent(key, event, owner) {
+  // 这条流属于哪一栏，就只写哪一栏：换组之后 DUO.lanes[key] 已经是别的组的同名栏，
+  // 旧流再来一条就会把 P 组的对话写进 L 组。owner 不在编上就直接丢掉。
+  if (owner && DUO.lanes[key] !== owner) return;
+  const lane = owner || DUO.lanes[key];
   if (!lane || !event || !event.type) return;
   const messages = lane.messages;
   let anchor = "";
@@ -730,7 +748,7 @@ function duoEvent(key, event) {
   duoRender(key, anchor);
 }
 
-async function duoConsume(key, response, signal, startSeq) {
+async function duoConsume(key, response, signal, startSeq, owner) {
   let lastSeq = Number(startSeq) || 0;
   let ended = false;
   if (response.status === 401) { showLogin(); throw new Error("登录状态已失效"); }
@@ -764,7 +782,7 @@ async function duoConsume(key, response, signal, startSeq) {
         if (!event || !event.type) return;
         if (Number(event.seq) > lastSeq) lastSeq = Number(event.seq);
         if (event.type === "stream_end") { ended = true; return; }
-        duoEvent(key, event);
+        duoEvent(key, event, owner);
         if (event.type === "auto_end" || event.type === "cancelled") ended = true;
       });
     }
@@ -789,12 +807,14 @@ async function duoAttach(key) {
         `/api/chat/sessions/${lane.sessionId}/stream?after=${lane.seq}`,
         { credentials: "same-origin", signal: ctrl.signal },
       );
-      const out = await duoConsume(key, response, ctrl.signal, lane.seq);
+      const out = await duoConsume(key, response, ctrl.signal, lane.seq, lane);
+      if (DUO.lanes[key] !== lane) break;   // 换组了：这条流结果只留在它自己的会话里
       lane.seq = out.lastSeq;
       attempt = 0;
       if (out.ended) break;
     } catch (error) {
       if (ctrl.signal.aborted) break;
+      if (DUO.lanes[key] !== lane) break;
       lane.typing = `连接断了，正在重连（第 ${attempt + 1} 次）`;
       duoRender(key, "");
       attempt += 1;
@@ -810,6 +830,8 @@ async function duoAttach(key) {
   if (lane.ctrl === ctrl) lane.ctrl = null;
   lane.running = false;
   lane.typing = "";
+  // 换组之后别再动当前这一栏：收尾只写回它自己的对象
+  if (DUO.lanes[key] !== lane) return;
   duoSetState(key);
   duoRender(key, "");
   duoReload(key, true).catch(() => {});
@@ -863,7 +885,6 @@ function duoDraft() {
   if (dir) dir.value = duoStoredDir();
   duoShowLane(duoStoredTab());
   duoRenderNotes([]);
-  duoRenderFiles([]);
 }
 
 /* 第一次下发时把配对建出来：左右模型就按界面上选的来，不用先进弹窗 */
@@ -976,17 +997,19 @@ async function duoDecide(key, actionId, approve, button) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ approve, provider: lane.provider || "" }),
     });
-    const out = await duoConsume(key, response, ctrl.signal, 0);
-    lane.seq = out.lastSeq;
+    const out = await duoConsume(key, response, ctrl.signal, 0, lane);
+    if (DUO.lanes[key] === lane) lane.seq = out.lastSeq;
   } catch (error) {
     if (!ctrl.signal.aborted) toast(error.message, "error");
   } finally {
     if (lane.ctrl === ctrl) lane.ctrl = null;
     lane.running = false;
     lane.typing = "";
-    duoSetState(key);
-    duoRender(key, "");
-    duoReload(key, true).catch(() => {});
+    if (DUO.lanes[key] === lane) {
+      duoSetState(key);
+      duoRender(key, "");
+      duoReload(key, true).catch(() => {});
+    }
   }
 }
 
@@ -1005,20 +1028,21 @@ async function duoStopAll() {
   toast("组里所有模型都已停止");
 }
 
-/* 共享目录的实时清单：两个模型写出来的东西都在这条里，每 1.5 秒刷一次 */
-function duoRenderFiles(files) {
-  const box = document.getElementById("duo-files");
-  if (!box) return;
-  const list = files || [];
-  if (!list.length) {
-    box.innerHTML = `<span class="duo-files-empty">目录还是空的，模型写出文件后会出现在这里</span>`;
-    return;
-  }
-  box.innerHTML = list.slice(0, 10).map((item) => (
-    `<span class="duo-file" title="${esc(item.name)} · ${esc(item.mtime)} · ${esc(humanSize(item.size))}">
-      ${esc(item.name)}<em>${esc(humanSize(item.size))}</em>
-    </span>`
-  )).join("");
+/* 栏头的「当前测试」：只认这一栏自己的域名，别的组、别的栏一概不碰 */
+function duoRenderDomain(key, host) {
+  const lane = DUO.lanes[key];
+  const box = document.getElementById(`duo-${key}-domain`);
+  if (!lane || !box) return;
+  if (host !== undefined) lane.domain = String(host || "");
+  const value = String(lane.domain || "");
+  const chip = box.querySelector(".duo-domain-v");
+  if (chip) chip.textContent = value || "—";
+  const running = !!(lane.sessionId && lane.running);
+  box.classList.toggle("on", running && !!value);
+  const all = Array.isArray(lane.domains) ? lane.domains : [];
+  box.title = value
+    ? `这一栏正在测：${value}${all.length > 1 ? `\n这次会话碰过：${all.join("、")}` : ""}`
+    : "这一栏还没开始：任务里点名一个域名，或等它第一次发包后自动显示";
 }
 
 function duoRenderNotes() {  const list = document.getElementById("duo-peer-list");
@@ -1061,7 +1085,13 @@ async function duoPollNotes() {
       duoRenderNotes();
     }
     if (typeof data.budget === "number") duoBudget(data.budget);
-    if (Array.isArray(data.files)) duoRenderFiles(data.files);
+    // 每一栏各自的测试域名：只写回同名的这一栏，绝不整组广播
+    duoLaneKeys().forEach((key) => {
+      if (!DUO.lanes[key]) return;
+      const list = (data.domain_list || {})[key];
+      if (Array.isArray(list)) DUO.lanes[key].domains = list;
+      if (data.domains && data.domains[key] !== undefined) duoRenderDomain(key, data.domains[key]);
+    });
     duoLaneKeys().forEach((key) => {
       const lane = DUO.lanes[key];
       if (!lane || lane.ctrl) return;
@@ -1154,6 +1184,18 @@ async function duoOpenPair(pairId) {
   DUO.notes = data.notes || [];
   DUO.lastNote = DUO.notes.length ? Number(DUO.notes[DUO.notes.length - 1].id) : 0;
   DUO.keys = [];
+  // 换组先把舞台擦干净：新组里没有的栏也不能留着上一组的对话 / 域名 / 状态，
+  // 否则切过去看到的还是 P 组的聊天（「L 组任务变成跟 P 组一样」就是这么来的）
+  document.querySelectorAll("#duo-stage .duo-lane").forEach((box) => {
+    const stream = box.querySelector(".chat-messages");
+    if (stream) stream.innerHTML = "";
+    const host = box.querySelector(".duo-domain-v");
+    if (host) host.textContent = "—";
+    const chip = box.querySelector(".duo-domain");
+    if (chip) chip.classList.remove("on");
+    const state = box.querySelector(".duo-state");
+    if (state) state.textContent = "选模型";
+  });
   duoShowDuo();
   document.getElementById("duo-title").textContent = data.pair.title || `${DUO.group} 组协同`;
   document.getElementById("duo-workdir").value = data.pair.workdir || "";
@@ -1189,6 +1231,8 @@ async function duoOpenPair(pairId) {
 
     const select = document.getElementById(`duo-${key}-model`);
     if (select && lane.provider) select.value = lane.provider;
+    // 下拉收窄后名字会截断：悬停能看全，别让人猜这是哪个模型
+    if (select) select.title = lane.modelName || lane.provider || "";
     // 输入框是所有组共用的一个 DOM：换组时把上一组没发出去的草稿清掉，
     // 不然切到别的组一按发送，这句话就进了另一组
     const draft = document.getElementById(`duo-${key}-input`);
@@ -1216,7 +1260,6 @@ async function duoOpenPair(pairId) {
 
   duoRenderRail();
   duoRenderNotes();
-  duoRenderFiles([]);
   const bothDraft = document.getElementById("duo-both-input");
   if (bothDraft) bothDraft.value = "";
   duoShowLane(duoStoredTab());
@@ -1456,7 +1499,8 @@ function duoRenderRail() {
       const off = current ? lane.active === false : item.active === false;
       const active = current && DUO.tab === item.slot;
       const state = off ? "已关闭" : running ? "运行中" : (item.session_id ? "空闲" : "待开工");
-      return `<div class="duo-tab-row">
+      // 亮的框画在整行上：整块（含右边的「···」）一起亮，不是只亮中间那一段
+      return `<div class="duo-tab-row${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}">
         <button class="duo-tab${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}"
           type="button" role="tab" aria-selected="${active}"
           data-lane-tab="${esc(item.slot)}" data-pair="${group.pair_id || ""}" data-group="${esc(group.key)}"

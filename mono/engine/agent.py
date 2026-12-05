@@ -122,6 +122,9 @@ _SESSION_FINDINGS: dict[int, list[int]] = {}
 # 所以这里要记三样：这一轮碰过的域名、这次对话碰过的域名、这次对话归档过的全部漏洞。
 _ROUND_DOMAINS: dict[int, list[str]] = {}
 _SESSION_DOMAINS: dict[int, list[str]] = {}
+# 用户下发时点名了目标：先记着，栏头「当前测试」不用等第一个包才亮。
+# 只用于展示，不参与漏洞筛选——筛选仍按真实发包记录，避免把「说了没测」算成测过。
+_LANE_TARGETS: dict[int, list[str]] = {}
 _SESSION_ALL_FINDINGS: dict[int, list[int]] = {}
 
 # 用户硬性要求：输出要写清楚「怎么一步一步打出来的」，不能只丢一对报文。
@@ -155,6 +158,7 @@ def forget_session_findings(session_id: int) -> None:
         _SESSION_ALL_FINDINGS,
         _ROUND_DOMAINS,
         _SESSION_DOMAINS,
+        _LANE_TARGETS,
         _SESSION_STEPS,
         _SESSION_HINTS_READ,
         # 去重窗口和唤醒节流也按会话记：不删就越攒越多（一个会话一条，长跑进程里很可观）
@@ -181,6 +185,8 @@ def _trim_tracked() -> None:
         forget_session_findings(next(iter(_SESSION_ALL_FINDINGS)))
     while len(_SESSION_STEPS) > MAX_TRACKED_SESSIONS:
         _SESSION_STEPS.pop(next(iter(_SESSION_STEPS)), None)
+    while len(_LANE_TARGETS) > MAX_TRACKED_SESSIONS:
+        _LANE_TARGETS.pop(next(iter(_LANE_TARGETS)), None)
 
 
 def _note_domain(url: str) -> str:
@@ -197,6 +203,58 @@ def _note_domain(url: str) -> str:
             bucket.append(host)
     _trim_tracked()
     return host
+
+
+def declare_targets(session_id: int, text: str) -> list[str]:
+    """用户下发的那句话里点了名，就先记成这一栏的目标。
+
+    界面上的「当前测试」不必等第一个请求出去才亮：任务一发出，用户就该看到
+    这一栏在打哪个站。真实发包后 `_note_domain` 会把后到的域名排在后面，
+    显示自动切到「正在打的这个」。
+    """
+    sid = int(session_id or 0)
+    if not sid:
+        return []
+    found: list[str] = []
+    for match in _TARGET_RE.finditer(str(text or "")):
+        host = (match.group(1) or "").strip(" .,;()").lower()
+        port = (match.group(2) or "").strip()
+        if not host or host.rsplit(".", 1)[-1] in _NOT_TARGETS:
+            continue
+        if port:
+            host = f"{host}:{port}"
+        bucket = _LANE_TARGETS.setdefault(sid, [])
+        if host not in bucket:
+            bucket.append(host)
+        found.append(host)
+    _trim_tracked()
+    return found
+
+
+def current_domain(session_id: int) -> str:
+    """这一栏现在在测哪个域名：先看本轮真实发包，再看用户点名的目标，最后看历史。"""
+    sid = int(session_id or 0)
+    if not sid:
+        return ""
+    for bucket_map in (_ROUND_DOMAINS, _LANE_TARGETS, _SESSION_DOMAINS):
+        bucket = bucket_map.get(sid) or []
+        if bucket:
+            return str(bucket[-1])
+    return ""
+
+
+def domains_of(session_id: int) -> list[str]:
+    """这一栏碰过的域名（去重、按时间先后），给栏头 tooltip 用。"""
+    sid = int(session_id or 0)
+    out: list[str] = []
+    if not sid:
+        return out
+    for bucket_map in (_ROUND_DOMAINS, _LANE_TARGETS, _SESSION_DOMAINS):
+        for host in bucket_map.get(sid) or []:
+            host = str(host or "")
+            if host and host not in out:
+                out.append(host)
+    return out[-12:]
 
 
 def _clip_packet(text: str) -> str:

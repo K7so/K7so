@@ -1692,29 +1692,34 @@ td.mono-cell, td .mono { font-size: 14px; }
   border: 1px solid var(--line); border-top: 0; border-left: 0;
   background: rgba(8,14,21,.94);
 }
-.duo-tab {
-  display: grid; gap: 4px; width: 100%; flex: none; padding: 9px 9px 8px;
-  text-align: left; cursor: pointer; font-family: var(--sans);
-  border: 1px solid var(--line); background: transparent; color: var(--muted);
-  transition: border-color .15s, background .15s, color .15s;
-}
 /* 一个 tab 配一个「···」：改模型 / 改名 / 换组 / 停止 / 删除都在它里面，
-   不用先切到这一组才能动它 */
-.duo-tab-row { display: flex; align-items: stretch; gap: 4px; }
-.duo-tab-row .duo-tab { flex: 1; min-width: 0; }
+   不用先切到这一组才能动它。框画在整行上，亮起来连「···」一起亮。 */
+.duo-tab-row {
+  display: flex; align-items: stretch; gap: 0;
+  border: 1px solid var(--line); background: transparent;
+  transition: border-color .15s, background .15s;
+}
+.duo-tab-row:hover { border-color: var(--accent-line); }
+.duo-tab-row.active {
+  border-color: var(--accent); background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent), 0 0 0 1px rgba(53,214,240,.16);
+}
+.duo-tab-row.off { opacity: .6; }
+.duo-tab {
+  display: grid; gap: 4px; width: 100%; flex: 1; min-width: 0; padding: 9px 8px 8px;
+  text-align: left; cursor: pointer; font-family: var(--sans);
+  border: 0; background: transparent; color: var(--muted);
+  transition: color .15s;
+}
+.duo-tab:hover, .duo-tab.active { color: var(--text); }
 .duo-tab-more {
-  flex: none; width: 24px; padding: 0; cursor: pointer;
-  border: 1px solid var(--line); background: transparent; color: var(--dim);
+  flex: none; width: 26px; padding: 0; cursor: pointer;
+  border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--dim);
   font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
   transition: color .15s, border-color .15s;
 }
-.duo-tab-more:hover { color: var(--accent); border-color: var(--accent-line); }
-.duo-tab:hover { border-color: var(--accent-line); color: var(--text); }
-.duo-tab.active {
-  color: var(--text); border-color: var(--accent-line); background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-.duo-tab.off { opacity: .6; }
+.duo-tab-row.active .duo-tab-more { color: var(--accent); border-left-color: var(--accent-line); }
+.duo-tab-more:hover { color: var(--accent); }
 .duo-tab-top { display: flex; align-items: center; gap: 6px; }
 .duo-tab-name { font-size: 12.5px; letter-spacing: .02em; }
 .duo-tab-dot { width: 6px; height: 6px; margin-left: auto; background: #3a4652; }
@@ -1724,6 +1729,13 @@ td.mono-cell, td .mono { font-size: 14px; }
   animation: duo-blink 1.2s ease-in-out infinite;
 }
 @keyframes duo-blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+/* 只有「正在看的那一只」整块亮：别的栏在跑也只闪小点、状态写「运行中」，
+   不跟当前选中的抢——否则两组同时跑时，看起来像同时选中了两个模型 */
+.duo-tab-row.run:not(.active) {
+  border-color: rgba(53,214,240,.22); background: rgba(53,214,240,.045);
+}
+.duo-tab.run:not(.active) { color: var(--muted); }
+.duo-tab-row.run:not(.active) .duo-tab-state { color: var(--muted); }
 .duo-tab-model {
   font-family: var(--mono); font-size: 9.5px; color: var(--dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1765,7 +1777,26 @@ td.mono-cell, td .mono { font-size: 14px; }
   display: flex; align-items: center; gap: 8px; padding: 9px 12px;
   border-bottom: 1px solid var(--line);
 }
-.duo-model { flex: 1; min-width: 0; font-size: 12.5px; height: 30px; }
+/* 模型下拉只占自己那一小段：右边整条留给「当前测试域名」 */
+.duo-model { flex: 0 1 240px; min-width: 120px; font-size: 12.5px; height: 30px; }
+.duo-domain {
+  flex: 1 1 auto; min-width: 0; height: 30px;
+  display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  border: 1px solid var(--line); background: rgba(255,255,255,.015);
+  overflow: hidden;
+}
+.duo-domain-k {
+  flex: none; font-family: var(--mono); font-size: 9.5px; letter-spacing: .08em;
+  color: var(--dim); text-transform: uppercase;
+}
+.duo-domain-v {
+  min-width: 0; font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 真在跑：整条亮起来，一眼看见「这一栏现在打的是哪个站」 */
+.duo-domain.on { border-style: solid; border-color: var(--accent-line); background: var(--accent-soft); }
+.duo-domain.on .duo-domain-k { color: var(--accent); }
+.duo-domain.on .duo-domain-v { color: var(--text); }
 /* 记忆下拉放在设置面板里，占满一行 */
 .duo-memory { width: 100%; flex: none; font-size: 12px; height: 30px; padding: 0 6px; color: var(--muted); }
 
@@ -1931,17 +1962,3 @@ td.mono-cell, td .mono { font-size: 14px; }
   .duo-dir .input { width: 100%; }
 }
 
-/* 协同目录的实时清单：横排在协同记录上方，一眼看到谁刚写了什么 */
-.duo-files {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
-  padding: 7px 10px; border-bottom: 1px solid var(--line);
-  background: rgba(6,11,17,.7); max-height: 76px; overflow-y: auto;
-}
-.duo-files-empty { font-size: 11.5px; color: var(--dim); }
-.duo-file {
-  max-width: 100%; display: inline-flex; align-items: center; gap: 6px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: var(--mono); font-size: 10.5px; color: var(--muted);
-  border: 1px solid var(--line); padding: 2px 7px; background: rgba(255,255,255,.02);
-}
-.duo-file em { font-style: normal; color: var(--dim); font-size: 9.5px; }
