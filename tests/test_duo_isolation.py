@@ -182,7 +182,11 @@ check("刷新回到上次看的那一组", "duoSavedPair()" in js and "localStor
 check("连点两个组时旧请求作废", "const seq = (DUO.openSeq || 0) + 1;" in js and "if (seq !== DUO.openSeq) return;" in js)
 check("轮询晚到的结果不写进新组", "if (seqAt !== (DUO.openSeq || 0) || duoPairId() !== pairId) return;" in js)
 check("记忆列表晚到也不往新组写", "if ((DUO.openSeq || 0) !== seqAt || duoPairId() !== pairAt) return;" in js)
-check("切组不掐断正在跑的那一栏", "if (old.running && old.ctrl) {" in js and "old.background = true;" in js)
+# 切组会断流（浏览器同站 6 条连接不能被攒满），但后台照跑：
+# 后端要能容忍没人订阅 30 分钟起，能力没验完是 6 小时；事件也在缓冲区里按 after 回放
+check("切组断流但后台照跑", "old.background = false" in js and "old.background = true" not in js)
+check("断流有后端兜底：离线暂停至少半小时", "AUTO_OFFLINE_PAUSE = 1800" in open("mono/api/chat.py", encoding="utf-8").read())
+check("断流后切回来能按序号回放事件", "after=${lane.seq}" in js and "RUN_BUFFER_MAX" in open("mono/api/chat.py", encoding="utf-8").read())
 check("全部停止走全局接口", '"/api/chat/stop-all"' in js and "所有模型都已停止" in js)
 
 # ---------------- 全部停止：跨组、含单模型 ----------------
@@ -221,6 +225,19 @@ check("模型设置弹窗能单独停这一栏", "duo-menu-stop" in js and "/sto
 check("模型设置弹窗能删这一栏", "duo-menu-del" in js and "/lanes/${key}`, { method: \"DELETE\" }" in js)
 check("左轨行样式还在", ".duo-tab-row" in css and ".duo-tab-state" in css)
 check("删除后镜头留在原组或退到有模型的组", "async function duoReopen(" in js)
+
+# 浏览器同一个站最多 6 条连接：换组/换栏不能把旧事件流留着不放，
+# 否则用一阵子之后切组、下发全卡在连接队列里（「十分钟后 L 组打不开也发不出」）
+check("换组时把旧事件流摘掉，不留后台流", "old.background = false" in js
+      and "old.background = true" not in js)
+check("同一时刻只给正在看的那一栏挂流", "if (running && key === DUO.tab) duoAttach(key)" in js
+      and js.count("duoAttach(") <= 6)
+check("切栏先断开上一条流", "if (k === want || !lane || !lane.ctrl) return;" in js)
+check("切回在跑的栏先补历史再挂流", "duoReload(want, true)" in js and "if (lane.running && !lane.ctrl)" in js)
+check("轮询不叠拍", "if (DUO.polling) return;" in js and "finally { DUO.polling = false; }" in js)
+check("轮询与开组有超时，堵住时能自己退出来", "timeout: 8000" in js and "timeout: 12000" in js)
+check("全组下发也只给当前栏挂流", "if (key === DUO.tab) duoAttach(key)" in js)
+check("先断旧流再请求新组", js.find("Object.values(DUO.lanes || {})") < js.find("await api(`/api/chat/pairs/${pairId}`"))
 
 # 状态不能骗人：跑完 / 服务重启后要自己落回「空闲」，在跑的时候不能一片安静
 check("别的组的状态每几秒跟服务端对账", "duoRefreshRailStatus" in js and "DUO.pollTick % 3 === 0" in js)

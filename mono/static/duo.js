@@ -190,6 +190,13 @@ async function duoSetLaneActive(key, on) {
 /* 一个页面只摆一个会话：点谁看谁，中间换成谁的工作过程 */
 function duoShowLane(key, focus) {
   const want = DUO.lanes[key] ? key : duoLaneKeys()[0];
+  // 同一时刻只留一条流：切走的那一栏先摘掉，否则来回点几次就把浏览器
+  // 同站的 6 条连接占满，之后的切组/下发全卡住
+  Object.entries(DUO.lanes || {}).forEach(([k, lane]) => {
+    if (k === want || !lane || !lane.ctrl) return;
+    try { lane.ctrl.abort(); } catch (error) { /* 已经关了就算了 */ }
+    lane.ctrl = null;
+  });
   DUO.tab = want;
   document.querySelectorAll("#duo-stage .duo-lane").forEach((box) => {
     box.classList.toggle("active", box.dataset.lane === want);
@@ -205,7 +212,19 @@ function duoShowLane(key, focus) {
   try { localStorage.setItem("duo.tab", want); } catch (error) { /* 隐身模式忽略 */ }
   // 藏起来的时候量不到高度，切回来要重新贴到底
   const lane = DUO.lanes[want];
-  if (lane && lane.sessionId) duoRender(want, "bottom");
+  if (lane && lane.sessionId) {
+    duoRender(want, "bottom");
+    // 这一栏在跑但没挂流（刚从别处切过来）：先按库补一次落后的事件，再接上
+    if (lane.running && !lane.ctrl) {
+      duoReload(want, true)
+        .catch(() => {})
+        .then(() => {
+          if (DUO.lanes[want] === lane && lane.running && !lane.ctrl) {
+            duoAttach(want).catch(() => {});
+          }
+        });
+    }
+  }
   if (focus) document.getElementById(`duo-${want}-input`)?.focus();
 }
 
@@ -696,6 +715,7 @@ function duoEvent(key, event, owner) {
     const prevFinding = messages[messages.length - 1];
     if (prevFinding && prevFinding.role === "finding") {
       prevFinding.count = Number(prevFinding.count || 1) + 1;
+      prevFinding.finding = findingMerge(prevFinding.finding, event.finding);
     } else {
       messages.push({ role: "finding", finding: event.finding || {}, count: 1 });
     }
@@ -880,7 +900,10 @@ async function duoAttach(key) {
     if (attempt > 3) break;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  if (lane.ctrl === ctrl) lane.ctrl = null;
+  // 这条流已经被新一次挂流接替，或者是因为切走被主动断掉的：
+  // 它的收尾不再算数——后台还在跑，别把「运行中」改成空闲
+  if (lane.ctrl !== ctrl) return;
+  lane.ctrl = null;
   lane.running = false;
   lane.typing = "";
   // 换组之后别再动当前这一栏：收尾只写回它自己的对象
@@ -954,6 +977,7 @@ async function duoEnsurePair(text) {
   const dir = document.getElementById("duo-workdir")?.value.trim() || "";
   const pair = await api("/api/chat/pairs", {
     method: "POST",
+    timeout: 15000,
     body: {
       title: String(text || "").slice(0, 24),
       provider_a: a,
@@ -1002,8 +1026,10 @@ async function duoSay(keys, text) {
   // 组里有一栏关着时，后者永远不成立，话就只发给了第一栏，界面上却每一栏都显示了这句。
   const activeKeys = liveKeys.filter((key) => DUO.lanes[key] && DUO.lanes[key].active !== false);
   const lane = activeKeys.length && keys.length >= activeKeys.length ? "both" : keys[0];
+  // 连接被占满时这一发会一直挂在队列里：给个上限，至少能告诉用户「卡住了、刷新一下」
   const res = await api(`/api/chat/pairs/${pair.id}/say`, {
     method: "POST",
+    timeout: 20000,
     body: { lane, content },
   });
   keys.forEach((key) => {
@@ -1016,7 +1042,9 @@ async function duoSay(keys, text) {
     // 新一轮的事件序号是从 1 重新数的，不重置就会把重连游标停在上一轮末尾
     item.seq = 0;
     duoRender(key, "bottom");
-    duoAttach(key).catch(() => {});
+    // 全部下发到 6 个模型时，别给每一栏都开一条 SSE：浏览器同站只给 6 条连接，
+    // 一开满，切组和下发就全卡在队列里了。其它栏的状态走轮询，切过去再补历史挂流。
+    if (key === DUO.tab) duoAttach(key).catch(() => {});
   });
   auditHint(res);
 }
@@ -1136,12 +1164,17 @@ function duoRenderNotes() {  const list = document.getElementById("duo-peer-list
 
 async function duoPollNotes() {
   if (!DUO.pair) return;
+  // 上一拍还没回来就跳过这一拍：连接一堵，1.5 秒一次会越堆越多，反而更打不开
+  if (DUO.polling) return;
+  DUO.polling = true;
   // 这一拍问的是哪一组、哪一次打开：请求飞在路上时用户可能已经切走了，
   // 回来直接往「当前组」写，就会把 P 组的运行状态/域名糊到 L 组头上
   const pairId = Number(DUO.pair.id);
   const seqAt = DUO.openSeq || 0;
   try {
-    const data = await api(`/api/chat/pairs/${pairId}/notes?after=${DUO.lastNote}`);
+    // 8 秒还没回来就放弃这一拍：连接被占满时不能让轮询永远挂着，
+    // 否则 DUO.polling 一直为 true，之后再也不轮询，界面就「死」在那了
+    const data = await api(`/api/chat/pairs/${pairId}/notes?after=${DUO.lastNote}`, { timeout: 8000 });
     if (seqAt !== (DUO.openSeq || 0) || duoPairId() !== pairId) return;
     if (data.notes && data.notes.length) {
       DUO.notes = DUO.notes.concat(data.notes);
@@ -1185,13 +1218,15 @@ async function duoPollNotes() {
         duoSetState(key);
         duoRender(key, "");
       }
-      if (running) duoAttach(key).catch(() => {});
+      // 只给正在看的这一栏挂流：别组的栏挂流只会白占连接，切过去时再挂也一样
+      if (running && key === DUO.tab) duoAttach(key).catch(() => {});
     });
     // 别的组的状态在左轨上只是「打开时拍的一张照」，它们跑完不会自己变回来；
     // 每几秒跟服务端对一次账，P 组的「运行中」才不会一直挂到天荒地老
     DUO.pollTick = (DUO.pollTick || 0) + 1;
     if (DUO.pollTick % 3 === 0) duoRefreshRailStatus().catch(() => {});
   } catch (error) { /* 轮询失败不打扰 */ }
+  finally { DUO.polling = false; }
 }
 
 function duoShowDuo() {
@@ -1260,24 +1295,23 @@ async function duoOpenPair(pairId) {
   // 不拦就会把界面糊成上一次点的那组（刷新时 boot 与点击并发更容易撞上）
   const seq = (DUO.openSeq || 0) + 1;
   DUO.openSeq = seq;
-  const data = await api(`/api/chat/pairs/${pairId}`);
+  // 先把旧流摘掉再请求新组：浏览器同站最多 6 条连接，旧流占满时这一发请求
+  // 自己就会卡在队列里。后端不会因为没人订阅就停（半小时起，能力没验完 6 小时），
+  // 事件也留在缓冲区，切回来按 after 补齐，不会丢。
+  Object.values(DUO.lanes || {}).forEach((old) => {
+    if (!old || !old.ctrl) return;
+    try { old.ctrl.abort(); } catch (error) { /* 已经关了就算了 */ }
+    old.ctrl = null;
+    old.background = false;
+  });
+  // 卡在浏览器连接队列里时不要一直干等：超时由 api() 统一报「刷新一下再试」
+  const data = await api(`/api/chat/pairs/${pairId}`, { timeout: 12000 });
   if (seq !== DUO.openSeq) return;
   // 换组前把上一组的栏丢掉：DUO.lanes 是按 slot 存的，留着旧对象
   // 会让 L 组的 a 读到 P 组 a 的 session / 运行状态，两边就串了。
   // 但**正在跑的那一栏不能掐流**——切过去看一眼别的组，不等于这一组下班：
   // 流一断，后端就当成「页面没人看」，两分钟后就自己把任务停了（用户看到的「它自己停止」）。
   // 流继续挂着，事件按组号认领，认不上就丢，切回来再按库里的内容重画。
-  Object.values(DUO.lanes || {}).forEach((old) => {
-    if (!old) return;
-    if (old.running && old.ctrl) {
-      old.background = true;
-      return;
-    }
-    if (old.ctrl) {
-      try { old.ctrl.abort(); } catch (error) { /* 已经关了就算了 */ }
-      old.ctrl = null;
-    }
-  });
   DUO.lanes = {};
   DUO.pair = data.pair;
   duoSavePair(data.pair.id);
@@ -1366,13 +1400,13 @@ async function duoOpenPair(pairId) {
     duoRender(key, "bottom");
     duoApplyActive(key);
     duoSetState(key);
-    if (lane.running) duoAttach(key).catch(() => {});
   });
 
   duoRenderRail();
   duoRenderNotes();
   const bothDraft = document.getElementById("duo-both-input");
   if (bothDraft) bothDraft.value = "";
+  // 只给正在看的那一栏挂流（duoShowLane 里做）：一栏一条，连接数才不会被吃光
   duoShowLane(duoStoredTab());
   duoOpenHistory(false);
   if (!DUO.timer) DUO.timer = setInterval(duoPollNotes, 1500);
@@ -1633,7 +1667,7 @@ function duoRenderRail() {
 /* 只对账、不重建：别的组跑完/自己停了，左轨的「运行中」要跟着落回「空闲」。
    重建整条左轨会打断悬停和滚动，所以这里只改状态文字和 run/off 类。 */
 async function duoRefreshRailStatus() {
-  const groups = await api("/api/chat/groups").catch(() => null);
+  const groups = await api("/api/chat/groups", { timeout: 8000 }).catch(() => null);
   if (!Array.isArray(groups) || !groups.length) return;
   DUO.groups = groups;
   const pairId = duoPairId();

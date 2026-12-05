@@ -118,14 +118,27 @@ def main() -> int:
         check("删除走 DELETE 接口", 'method: "DELETE"' in js)
         check("操作列有表头", 'class="col-act"' in js and "操作" in js)
         check("删除前要确认", "只删这一条记录" in js)
-        # 漏洞只在「漏洞结果」页里列：对话里只留一句「已归档」，
-        # 不贴标题 / URL，也不放详情与删除按钮（用户明确不要在智能工作里列结果）
+        # 漏洞只在「漏洞结果」页里列：对话里只留一张前端写死的「重大发现」大字卡
+        # （严重/高危）或一句「已归档」（中低危），不贴 URL、不放详情与删除按钮。
+        # 卡里也不引导「去漏洞结果看」——那句引导只在整轮收尾时说一次。
         card_body = js.split("function chatFindingCard(")[1].split("\n}")[0] if "function chatFindingCard(" in js else ""
-        check("对话只留一句已归档", "条结论已写进「漏洞结果」" in card_body)
-        check("对话不贴漏洞标题", "chat-finding-head" not in card_body and 'esc(card.title' not in card_body)
+        check("重大发现卡是大字卡", 'class="chat-msg progress highlight"' in card_body)
+        check("重大发现三个字是硬编码徽标", ">重大发现</span>" in card_body)
+        check("级别文案是前端写死的", "const FINDING_CARD_SUB = {" in js and "严重级" in js and "高危级" in js)
+        check("卡片有副行", 'class="chat-finding-sub"' in card_body)
+        check("卡片不引导去漏洞结果", "漏洞结果" not in card_body)
+        check("卡片不含「详情见」字样", "详情见" not in card_body)
+        check("对话不贴漏洞标题以外的报文", "request_packet" not in card_body and "response_packet" not in card_body)
         check("对话不放详情按钮", 'data-open-finding=' not in card_body)
         check("对话不放删除按钮", 'data-chat-del-finding=' not in card_body)
         check("漏洞结果页仍可删除", 'data-del-finding="${item.id}"' in js)
+        # 主次分明：大字标题 18px/800，副行收回到 12.5px
+        check("重大发现标题放大加粗", ".chat-msg.progress.highlight .chat-finding-head {" in css
+              and "font-size: 18px; font-weight: 800;" in css)
+        check("副行字号收小", ".chat-finding-sub {" in css and "font-size: 12.5px" in css)
+        # 收尾那一次才提「漏洞结果」：整轮结束的摘要里仍然指过去
+        agent_src = (ROOT / "mono/engine/agent.py").read_text(encoding="utf-8")
+        check("收尾摘要才引导漏洞结果", "完整报文见漏洞结果页" in agent_src)
 
         # ---------- 前端：危害深浅 ----------
         check("行按等级挂类", 'sev-row-${sevKey(item.severity)}' in js)

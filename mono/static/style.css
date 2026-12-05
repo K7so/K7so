@@ -1515,6 +1515,16 @@ td.mono-cell, td .mono { font-size: 14px; }
 .chat-msg.progress.highlight .chat-progress span:last-child {
   line-height: 1.68; font-weight: 800; color: #f2fcff;
 }
+/* 「重大发现」卡：大字那一行只放挖到了什么，不再夹一句「去哪看清单」；
+   级别与条数退到下面一小行，字号收回来，主次分明 */
+.chat-msg.progress.highlight .chat-finding-head {
+  font-size: 18px; font-weight: 800; letter-spacing: .01em; color: #f2fcff;
+}
+.chat-finding-sub {
+  margin: 1px 0 0 15px; padding: 0;
+  font-family: var(--mono); font-size: 12.5px; font-weight: 600;
+  letter-spacing: .05em; color: rgba(140, 234, 255, .72);
+}
 @keyframes highlight-in {
   0% { opacity: 0; transform: translateX(-6px); box-shadow: 0 0 0 rgba(53,214,240,0); }
   40% { opacity: 1; box-shadow: 0 0 24px rgba(53,214,240,.28); }

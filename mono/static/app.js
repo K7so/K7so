@@ -191,6 +191,17 @@ function toast(message, type = "") {
 
 async function api(url, options = {}) {
   const opts = { credentials: "same-origin", ...options };
+  // 可选超时：轮询、切组这类请求万一卡在连接队列里，不能让界面一直干等。
+  // 默认不设，长任务（模型连通性测试等）照旧按浏览器自己的超时走。
+  const waitMs = Number(opts.timeout || 0);
+  delete opts.timeout;
+  let timeoutCtrl = null;
+  let timer = null;
+  if (waitMs > 0 && !opts.signal) {
+    timeoutCtrl = new AbortController();
+    opts.signal = timeoutCtrl.signal;
+    timer = setTimeout(() => timeoutCtrl.abort(), waitMs);
+  }
   // raw: true 表示 body 是原始二进制（导入工具 / 文件），不要 JSON 化
   const raw = opts.raw === true;
   if (raw) delete opts.raw;
@@ -198,7 +209,18 @@ async function api(url, options = {}) {
     opts.body = JSON.stringify(opts.body);
     opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
   }
-  const res = await fetch(url, opts);
+  let res = null;
+  try {
+    res = await fetch(url, opts);
+  } catch (error) {
+    // 自己设的超时：说人话，别把 AbortError 原样弹给用户
+    if (timeoutCtrl && timeoutCtrl.signal.aborted) {
+      throw new Error("请求超时：连接可能被别的标签页占满了，刷新一下再试");
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (res.status === 401) {
     showLogin();
     throw new Error("登录状态已失效");
@@ -2661,10 +2683,46 @@ const DELETED_FINDINGS = new Set();
 // 对话里的漏洞事件只留一条中性提示（连续的几条合成一句「已归档 N 条」）：
 // 标题、等级、URL、报文全归「漏洞结果」页，同一份结果不在两处各列一遍。
 // 以前这里贴整张卡，用户看到的就是「智能工作里又列了一遍漏洞结果」。
+// 连续归档合并成一条时，保留其中最严重的等级：先来一条低危、再来一条高危，
+// 合并后不能还按低危渲染成一行小字
+const FINDING_RANK = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
+function findingWorst(a, b) {
+  const left = String(a || "");
+  const right = String(b || "");
+  return (FINDING_RANK[right] || 0) > (FINDING_RANK[left] || 0) ? right : left;
+}
+// 合并两条归档：等级取更高的那条，标题也换成那条的——先来一条低危再来一条高危，
+// 不能还顶着低危的标题、用一行小字糊过去
+function findingMerge(prevFinding, nextFinding) {
+  const first = prevFinding || {};
+  const next = nextFinding || {};
+  return (FINDING_RANK[next.severity] || 0) > (FINDING_RANK[first.severity] || 0)
+    ? { ...first, ...next }
+    : { ...first };
+}
+
+// 「重大发现」这张卡是前端写死的模板：大字、加粗、左竖条，位置固定。
+// 后端只管说「什么级别、挖到了什么」，卡片长什么样、副标题写哪句话，全由这里定，
+// 不跟着后端措辞漂移，也不因为后端少给字段就缩成一行小字。
+// 卡里不放「去漏洞结果看」这类入口——漏洞清单是整轮测试收尾时才引导去看的一句话，
+// 不该在每一条发现后面重复喊。
+const FINDING_CARD_SUB = { critical: "严重级", high: "高危级" };
 function chatFindingCard(message) {
   const count = Math.max(1, Number(message.count || 1));
+  const sev = String((message.finding || {}).severity || "");
+  const title = String((message.finding || {}).title || "").trim();
+  // 严重 / 高危：硬编码成「重大发现 + 挖到了什么」的这一眼，中低危只留一行过程提示
+  if (sev === "critical" || sev === "high") {
+    const label = FINDING_CARD_SUB[sev] || "高危级";
+    const head = title || `${label}漏洞`;
+    const sub = count > 1 ? `${label} · 本轮已 ${count} 条` : `${label} · 已归档`;
+    return `<div class="chat-msg progress highlight">
+      <div class="chat-progress"><span class="progress-badge highlight">重大发现</span><span class="chat-finding-head">${esc(head)}</span></div>
+      <div class="chat-finding-sub">${sub}</div>
+    </div>`;
+  }
   return `<div class="chat-msg progress step">
-    <div class="chat-progress"><span class="progress-badge step">已归档</span><span>${count} 条结论已写进「漏洞结果」，完整清单到左侧「漏洞结果」里看。</span></div>
+    <div class="chat-progress"><span class="progress-badge step">已归档</span><span>${count > 1 ? `${count} 条结论` : "一条结论"}已记下，接着往下打。</span></div>
   </div>`;
 }
 
@@ -3402,6 +3460,7 @@ function handleChatEvent(event) {
     const prev = state.chatMessages[state.chatMessages.length - 1];
     if (prev && prev.role === "finding") {
       prev.count = Number(prev.count || 1) + 1;
+      prev.finding = findingMerge(prev.finding, event.finding);
     } else {
       state.chatMessages.push({ role: "finding", finding: event.finding || {}, count: 1 });
     }
