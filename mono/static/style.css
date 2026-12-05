@@ -1725,7 +1725,7 @@ td.mono-cell, td .mono { font-size: 14px; }
 .duo-tab:hover, .duo-tab.active { color: var(--text); }
 .duo-tab-top { display: flex; align-items: center; gap: 6px; }
 .duo-tab-name { font-size: 12.5px; letter-spacing: .02em; }
-.duo-tab-dot { width: 6px; height: 6px; margin-left: auto; background: #3a4652; }
+.duo-tab-dot { width: 6px; height: 6px; margin-left: auto; border-radius: 50%; background: #3a4652; }
 .duo-tab.active .duo-tab-dot { background: var(--accent); }
 .duo-tab.run .duo-tab-dot {
   background: var(--accent); box-shadow: 0 0 6px rgba(53,214,240,.8);
@@ -1781,7 +1781,8 @@ td.mono-cell, td .mono { font-size: 14px; }
   border-bottom: 1px solid var(--line);
 }
 /* 模型下拉只占自己那一小段：右边整条留给「当前测试域名」 */
-.duo-model { flex: 0 1 240px; min-width: 120px; font-size: 12.5px; height: 30px; }
+/* 固定给足宽度：模型名 + 版本号一截断，用户就分不清选的是哪一个 */
+.duo-model { flex: 0 0 auto; width: 252px; max-width: 48%; font-size: 12px; height: 30px; }
 .duo-domain {
   flex: 1 1 auto; min-width: 0; height: 30px;
   display: flex; align-items: center; gap: 8px; padding: 0 10px;

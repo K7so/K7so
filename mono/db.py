@@ -283,6 +283,15 @@ CREATE TABLE IF NOT EXISTS chat_auto_stop (
     reason TEXT NOT NULL DEFAULT ''
 );
 
+-- 每条会话碰过/点名的域名：栏头的「当前测试」在重启后要还认得出来
+CREATE TABLE IF NOT EXISTS chat_domains (
+    session_id INTEGER NOT NULL,
+    host TEXT NOT NULL,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'packet',
+    PRIMARY KEY (session_id, host)
+);
+
 CREATE TABLE IF NOT EXISTS chat_pairs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL DEFAULT '',

@@ -126,6 +126,8 @@ _SESSION_DOMAINS: dict[int, list[str]] = {}
 # 只用于展示，不参与漏洞筛选——筛选仍按真实发包记录，避免把「说了没测」算成测过。
 _LANE_TARGETS: dict[int, list[str]] = {}
 _SESSION_ALL_FINDINGS: dict[int, list[int]] = {}
+# 哪些会话已经从库里把域名捞回来了：只捞一次，之后走内存，notes 轮询不反复查库
+_DOMAIN_HYDRATED: set[int] = set()
 
 # 用户硬性要求：输出要写清楚「怎么一步一步打出来的」，不能只丢一对报文。
 # 所以每发一次包就把这一步记下来（目的、看到什么、报文），归档时挂到那条漏洞上。
@@ -170,6 +172,7 @@ def forget_session_findings(session_id: int) -> None:
         _INTEL_DIGEST,
     ):
         bucket.pop(key, None)
+    _DOMAIN_HYDRATED.discard(key)
     # 还在读的情报：会话都删了就别让它跑完（结果也没地方送）
     pending = _INTEL_SIDECAR.pop(key, None)
     if pending is not None and not pending.done():
@@ -187,6 +190,70 @@ def _trim_tracked() -> None:
         _SESSION_STEPS.pop(next(iter(_SESSION_STEPS)), None)
     while len(_LANE_TARGETS) > MAX_TRACKED_SESSIONS:
         _LANE_TARGETS.pop(next(iter(_LANE_TARGETS)), None)
+    while len(_DOMAIN_HYDRATED) > MAX_TRACKED_SESSIONS:
+        _DOMAIN_HYDRATED.discard(next(iter(_DOMAIN_HYDRATED)))
+
+
+def _remember_domain_row(session_id: int, host: str, kind: str) -> None:
+    """把域名写进库：内存字典一重启就空，栏头会退回「—」，用户看着像没记住。"""
+    try:
+        with db() as conn:
+            conn.execute(
+                # 用 REPLACE 换一个新 rowid：同一个域名被重新点名/再次打到时，
+                # 它会自然排到最后，「当前」就是最近那次动作打的站
+                "INSERT OR REPLACE INTO chat_domains (session_id, host, at, kind) VALUES (?,?,?,?)",
+                (int(session_id), str(host), now_iso(), str(kind)),
+            )
+    except Exception:   # 落库失败不能影响发包
+        return
+
+
+def _domains_from_messages(session_id: int) -> list[str]:
+    """库里没记录时，从用户说过的话里把域名认出来（老会话 / 重启前发的任务）。"""
+    out: list[str] = []
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT content FROM chat_messages WHERE session_id=? AND role='user' "
+                "ORDER BY id DESC LIMIT 30",
+                (int(session_id),),
+            ).fetchall()
+    except Exception:
+        return out
+    for row in reversed(rows):
+        for match in _TARGET_RE.finditer(str(row["content"] or "")):
+            host = (match.group(1) or "").strip(" .,;()").lower()
+            port = (match.group(2) or "").strip()
+            if not host or host.rsplit(".", 1)[-1] in _NOT_TARGETS:
+                continue
+            if port:
+                host = f"{host}:{port}"
+            if host not in out:
+                out.append(host)
+    return out[-12:]
+
+
+def _hydrate_domains(session_id: int) -> list[str]:
+    """会话的域名第一次被问到：先库、再历史消息，捞到的写回内存。"""
+    sid = int(session_id or 0)
+    if not sid or sid in _DOMAIN_HYDRATED:
+        return _SESSION_DOMAINS.get(sid) or []
+    _DOMAIN_HYDRATED.add(sid)
+    hosts: list[str] = []
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                # 按 rowid 排：at 只到秒，同一秒内先后分不出来
+                "SELECT host FROM chat_domains WHERE session_id=? ORDER BY rowid ASC", (sid,)
+            ).fetchall()
+        hosts = [str(row["host"] or "") for row in rows]
+    except Exception:
+        hosts = []
+    if not hosts:
+        hosts = _domains_from_messages(sid)
+    if hosts:
+        _SESSION_DOMAINS[sid] = hosts[-12:]
+    return _SESSION_DOMAINS.get(sid) or []
 
 
 def _note_domain(url: str) -> str:
@@ -201,6 +268,7 @@ def _note_domain(url: str) -> str:
         bucket = bucket_map.setdefault(session_id, [])
         if host not in bucket:
             bucket.append(host)
+            _remember_domain_row(session_id, host, "packet")
     _trim_tracked()
     return host
 
@@ -226,6 +294,7 @@ def declare_targets(session_id: int, text: str) -> list[str]:
         bucket = _LANE_TARGETS.setdefault(sid, [])
         if host not in bucket:
             bucket.append(host)
+            _remember_domain_row(sid, host, "target")
         found.append(host)
     _trim_tracked()
     return found
@@ -236,11 +305,12 @@ def current_domain(session_id: int) -> str:
     sid = int(session_id or 0)
     if not sid:
         return ""
-    for bucket_map in (_ROUND_DOMAINS, _LANE_TARGETS, _SESSION_DOMAINS):
+    for bucket_map in (_ROUND_DOMAINS, _LANE_TARGETS):
         bucket = bucket_map.get(sid) or []
         if bucket:
             return str(bucket[-1])
-    return ""
+    hosts = domains_of(sid)
+    return hosts[-1] if hosts else ""
 
 
 def domains_of(session_id: int) -> list[str]:
@@ -252,6 +322,10 @@ def domains_of(session_id: int) -> list[str]:
     for bucket_map in (_ROUND_DOMAINS, _LANE_TARGETS, _SESSION_DOMAINS):
         for host in bucket_map.get(sid) or []:
             host = str(host or "")
+            if host and host not in out:
+                out.append(host)
+    if not out:
+        for host in _hydrate_domains(sid):
             if host and host not in out:
                 out.append(host)
     return out[-12:]

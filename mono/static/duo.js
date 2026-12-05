@@ -95,6 +95,7 @@ function duoLaneNew(key) {
     sessionId: 0,
     provider: "",
     modelName: "",
+    modelId: "",
     messages: [],
     // 这一栏自己在测的域名：按栏存，不跟组、不跟别的模型共用
     domain: "",
@@ -334,7 +335,8 @@ function duoSetState(key) {
     // 左轨只写状态（运行中 / 空闲），「在看哪一栏」交给整行高亮表达
     if (tabState) tabState.textContent = chip.textContent;
     const tabModel = tab.querySelector(".duo-tab-model");
-    if (tabModel) tabModel.textContent = lane.modelName || "未选模型";
+    // 写具体模型（gpt-4o-mini / deepseek-chat），厂商名在 title 里
+    if (tabModel) tabModel.textContent = lane.modelId || lane.modelName || "未选模型";
     const tabName = tab.querySelector(".duo-tab-name");
     if (tabName) tabName.textContent = duoLabel(key);
   }
@@ -376,10 +378,12 @@ function duoFillModels() {
       : `<option value="">没有可用模型</option>`;
     select.disabled = !providers.length;
     if (want) select.value = want;
+    select.title = select.selectedOptions[0]?.textContent || select.value;
     const lane = DUO.lanes[key];
     if (lane) {
       lane.provider = select.value;
       lane.modelName = select.selectedOptions[0]?.textContent || select.value;
+      lane.modelId = providers.find((item) => item.key === select.value)?.model || "";
     }
   });
 }
@@ -1330,6 +1334,7 @@ async function duoOpenPair(pairId) {
     // 这一栏用哪个模型、叫什么、读哪份记忆，都以组里的配置为准
     lane.provider = String(item.provider || detail.provider || "");
     lane.modelName = String(item.model_name || lane.provider || key.toUpperCase());
+    lane.modelId = String(item.model_id || "");
     lane.messages = duoFromDetail(detail);
     lane.seq = Number(detail.seq || 0);
     lane.running = !!detail.running;
@@ -1337,8 +1342,8 @@ async function duoOpenPair(pairId) {
 
     const select = document.getElementById(`duo-${key}-model`);
     if (select && lane.provider) select.value = lane.provider;
-    // 下拉收窄后名字会截断：悬停能看全，别让人猜这是哪个模型
-    if (select) select.title = lane.modelName || lane.provider || "";
+    // 悬停要给出「provider · 具体模型」，别只写厂商名——两个同厂商的栏会看不出差别
+    if (select) select.title = select.selectedOptions[0]?.textContent || lane.modelName || lane.provider || "";
     // 输入框是所有组共用的一个 DOM：换组时把上一组没发出去的草稿清掉，
     // 不然切到别的组一按发送，这句话就进了另一组
     const draft = document.getElementById(`duo-${key}-input`);
@@ -1519,7 +1524,12 @@ function duoBindLane(key) {
     select.addEventListener("change", () => {
       const lane = DUO.lanes[key];
       const label = select.selectedOptions[0]?.textContent || select.value;
-      if (lane) { lane.provider = select.value; lane.modelName = label; }
+      select.title = label;
+      if (lane) {
+        lane.provider = select.value;
+        lane.modelName = label;
+        lane.modelId = (state.chatProviders || []).find((item) => item.key === select.value)?.model || "";
+      }
       duoStoreModel(key, select.value);
       duoRender(key, "");
       duoSetState(key);
@@ -1606,7 +1616,7 @@ function duoRenderRail() {
           data-lane-tab="${esc(item.slot)}" data-pair="${group.pair_id || ""}" data-group="${esc(group.key)}"
           title="看${esc(item.label || item.slot)}的工作过程">
           <span class="duo-tab-top"><span class="duo-tab-name">${esc(item.label || String(item.slot).toUpperCase())}</span><span class="duo-tab-dot"></span></span>
-          <span class="duo-tab-model">${esc(item.model_name || "未选模型")}</span>
+          <span class="duo-tab-model" title="${esc(`${item.model_name || ""}${item.model_id ? ` · ${item.model_id}` : ""}`)}">${esc(item.model_id || item.model_name || "未选模型")}</span>
           <span class="duo-tab-state">${esc(state)}</span>
         </button>
       </div>`;

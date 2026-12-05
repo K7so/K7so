@@ -1463,17 +1463,22 @@ async def list_groups(user=Depends(get_current_user)):
     for pair in pairs.list_pairs(username, 100):
         key = str(pair.get("group_key") or "P").upper()
         existing.setdefault(key, pair)
+    # 左轨那一行写「具体模型」而不是只写厂商名：同组两个 OpenAI 兼容接口，
+    # 只写「OpenAI 兼容大模型」根本分不出谁是谁
+    ready_models = {str(item.get("key") or ""): item for item in ready_providers()}
     out = []
     for key in pairs.GROUP_KEYS:
         pair = existing.get(key)
         lanes = []
         if pair:
             for item in pairs.lanes(pair):
+                ready = ready_models.get(str(item["provider"] or "")) or {}
                 lanes.append({
                     "slot": item["slot"],
                     "label": pairs.lane_label(pair, item["slot"]),
                     "provider": item["provider"],
-                    "model_name": _model_label(item["provider"]),
+                    "model_name": str(ready.get("name") or "") or _model_label(item["provider"]),
+                    "model_id": str(ready.get("model") or ""),
                     "session_id": int(item["session_id"]),
                     "active": bool(int(item["active"] if item["active"] is not None else 1)),
                     "memory": int(item["memory_id"] or 0),
