@@ -37,12 +37,15 @@ async def lifespan(app: FastAPI):
             "WHERE status='running'"
         )
     workers = [asyncio.create_task(scan_worker()) for _ in range(2)]
+    # 重启后把被打断的自动继续接回来：勾了能力还没验完的会话自己接着跑，
+    # 不然用户看到的永远是「测到一半它自己停了」
+    resume = asyncio.create_task(chat.resume_interrupted())
     try:
         yield
     finally:
-        for worker in workers:
+        for worker in workers + [resume]:
             worker.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
+        await asyncio.gather(*workers, resume, return_exceptions=True)
 
 
 app = FastAPI(

@@ -29,6 +29,7 @@ CASES = [
     ("A/B 情报实时共享", "tests/test_intel_sharing.py"),
     ("多模型分组与情报出处", "tests/test_duo_groups.py"),
     ("组与组之间互不打扰", "tests/test_duo_isolation.py"),
+    ("被打断的自动继续能接回来", "tests/test_resume_after_restart.py"),
     ("漏洞结果删除与分层", "tests/test_findings_manage.py"),
     ("进度不重复播报", "tests/test_progress_dup.py"),
     ("对话上限自动清理", "tests/test_chat_retention.py"),

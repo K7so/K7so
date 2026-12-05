@@ -202,14 +202,6 @@ function duoShowLane(key, focus) {
     duoSyncTabRow(tab);
   });
   try { localStorage.setItem("duo.tab", want); } catch (error) { /* 隐身模式忽略 */ }
-  // 切过去就把「查看中」挂到新选中那一行、从别处摘掉：文字和框同时到位
-  document.querySelectorAll("[data-lane-tab]").forEach((tab) => {
-    if (Number(tab.dataset.pair || 0) !== pairId) return;
-    const text = tab.querySelector(".duo-tab-state");
-    if (!text) return;
-    const base = text.textContent.replace(/^查看中 · /, "");
-    text.textContent = tab.classList.contains("active") ? `查看中 · ${base}` : base;
-  });
   // 藏起来的时候量不到高度，切回来要重新贴到底
   const lane = DUO.lanes[want];
   if (lane && lane.sessionId) duoRender(want, "bottom");
@@ -305,6 +297,7 @@ async function duoStopLane(key) {
   if (lane.ctrl) { lane.ctrl.abort(); lane.ctrl = null; }
   lane.running = false;
   lane.typing = "";
+  lane.waiting = false;
   duoSetState(key);
   duoRender(key, "");
   toast(`${duoLabel(key)} 已停止`);
@@ -338,13 +331,8 @@ function duoSetState(key) {
   }
   if (tab) {
     const tabState = tab.querySelector(".duo-tab-state");
-    // 左轨第一行永远答得出「现在在看谁」：当前这一栏额外挂「查看中」，
-    // 别的组在跑也只会写「运行中」，不会两行都像被选中
-    if (tabState) {
-      tabState.textContent = tab.classList.contains("active")
-        ? `查看中 · ${chip.textContent}`
-        : chip.textContent;
-    }
+    // 左轨只写状态（运行中 / 空闲），「在看哪一栏」交给整行高亮表达
+    if (tabState) tabState.textContent = chip.textContent;
     const tabModel = tab.querySelector(".duo-tab-model");
     if (tabModel) tabModel.textContent = lane.modelName || "未选模型";
     const tabName = tab.querySelector(".duo-tab-name");
@@ -513,9 +501,20 @@ function duoFromDetail(detail) {
   return messages;
 }
 
+/* 正在跑就一定有提示：后端有些阶段只发工具事件、不发 status，此前会出现
+   「还在干活但界面一片安静」。这里兜一层，只要 running 就至少写「思考中…」，
+   等它自己发了更具体的状态再覆盖。等用户点确认/选项卡时不算思考。 */
+function duoTypingText(lane) {
+  const text = String(lane.typing || "");
+  if (text) return text;
+  if (lane.running && !lane.waiting) return "思考中…";
+  return "";
+}
+
 function duoTypingHtml(lane) {
-  if (!lane.typing) return "";
-  return `<div class="chat-typing duo-typing"><span class="dot"></span><span class="typing-text">${esc(lane.typing)}</span></div>`;
+  const text = duoTypingText(lane);
+  if (!text) return "";
+  return `<div class="chat-typing duo-typing"><span class="dot"></span><span class="typing-text">${esc(text)}</span></div>`;
 }
 
 function duoBubble(message, index, role) {
@@ -561,7 +560,7 @@ function duoRender(key, anchor) {
   const mode = anchor || (lastMsg && (lastMsg.role === "choice" || lastMsg.role === "confirm") ? "answer" : "");
   const prevTop = box.scrollTop;
   const wasPinned = lane.pinned === undefined || lane.pinned === null ? true : lane.pinned || chatPinned(box);
-  if (!messages.length && !lane.typing) {
+  if (!messages.length && !duoTypingText(lane)) {
     box.innerHTML = `<div class="chat-empty duo-empty"><p>等一句话就开始。${esc(lane.modelName || "")} 的每一步都会留在这里。</p></div>`;
     lane.pinned = true;
     return;
@@ -657,6 +656,7 @@ function duoEvent(key, event, owner) {
   if (event.type === "status") {
     lane.typing = event.message || "思考中…";
     lane.typingAt = Date.now();
+    lane.waiting = false;
   } else if (event.type === "delta") {
     const last = messages[messages.length - 1];
     if (last && last.role === "assistant" && last.streaming) {
@@ -665,6 +665,7 @@ function duoEvent(key, event, owner) {
       messages.push({ role: "assistant", content: event.content || "", streaming: true });
     }
     lane.typing = "";
+    lane.waiting = false;
     duoSchedulePaint(key);
     return;
   } else if (event.type === "progress") {
@@ -680,6 +681,7 @@ function duoEvent(key, event, owner) {
     }
     lane.typing = "继续下一步";
     lane.typingAt = Date.now();
+    lane.waiting = false;
     if (text && progressIsKey(level, text)) {
       anchor = "bottom";
       lane.pinned = true;
@@ -701,6 +703,11 @@ function duoEvent(key, event, owner) {
     if (state.page === "dashboard") loadDashboard().catch(() => {});
   } else if (event.type === "activity" || event.type === "tool") {
     duoFinalize(key);
+    lane.waiting = false;
+    if (!lane.typing) {
+      lane.typing = "执行下一步…";
+      lane.typingAt = Date.now();
+    }
   } else if (event.type === "message") {
     const text = event.content || "";
     const last = messages[messages.length - 1];
@@ -724,6 +731,7 @@ function duoEvent(key, event, owner) {
       decision: "pending",
     });
     lane.typing = "";
+    lane.waiting = true;
     anchor = "answer";
   } else if (event.type === "choice") {
     duoTrim(key);
@@ -737,6 +745,7 @@ function duoEvent(key, event, owner) {
       decision: "pending",
     });
     lane.typing = "";
+    lane.waiting = true;
     anchor = "answer";
   } else if (event.type === "cancelled") {
     duoFinalize(key);
@@ -1065,6 +1074,7 @@ async function duoStopAll() {
     if (lane.ctrl) { lane.ctrl.abort(); lane.ctrl = null; }
     lane.running = false;
     lane.typing = "";
+    lane.waiting = false;
     duoSetState(key);
     duoRender(key, "");
   });
@@ -1144,14 +1154,39 @@ async function duoPollNotes() {
     });
     duoLaneKeys().forEach((key) => {
       const lane = DUO.lanes[key];
-      if (!lane || lane.ctrl) return;
+      if (!lane) return;
       const running = !!(data.running && data.running[key]);
+      // 流还连着但服务端说没在跑：多半是服务重启/被杀之后留下的死连接，
+      // 连拍几拍都对不上就把这条流丢掉，不然界面会一直挂着「运行中」。
+      if (lane.ctrl) {
+        if (running) {
+          lane.stale = 0;
+        } else {
+          lane.stale = (lane.stale || 0) + 1;
+          if (lane.stale >= 3) {
+            lane.ctrl.abort();
+            lane.ctrl = null;
+            lane.stale = 0;
+            lane.running = false;
+            lane.typing = "";
+            duoSetState(key);
+            duoRender(key, "");
+          }
+        }
+        return;
+      }
       if (running !== lane.running) {
         lane.running = running;
+        if (!running) lane.typing = "";
         duoSetState(key);
+        duoRender(key, "");
       }
-      if (running && !lane.ctrl) duoAttach(key).catch(() => {});
+      if (running) duoAttach(key).catch(() => {});
     });
+    // 别的组的状态在左轨上只是「打开时拍的一张照」，它们跑完不会自己变回来；
+    // 每几秒跟服务端对一次账，P 组的「运行中」才不会一直挂到天荒地老
+    DUO.pollTick = (DUO.pollTick || 0) + 1;
+    if (DUO.pollTick % 3 === 0) duoRefreshRailStatus().catch(() => {});
   } catch (error) { /* 轮询失败不打扰 */ }
 }
 
@@ -1516,16 +1551,6 @@ function duoBindRail() {
         .catch((error) => toast(error.message, "error"));
       return;
     }
-    const more = event.target.closest("[data-lane-more]");
-    if (more) {
-      event.stopPropagation();
-      duoLaneMenu(
-        String(more.dataset.group || ""),
-        Number(more.dataset.pair || 0),
-        String(more.dataset.laneMore || ""),
-      ).catch((error) => toast(error.message, "error"));
-      return;
-    }
     const tab = event.target.closest("[data-lane-tab]");
     if (!tab) return;
     const pairId = Number(tab.dataset.pair || 0);
@@ -1573,8 +1598,7 @@ function duoRenderRail() {
       const off = current ? lane.active === false : item.active === false;
       const active = current && DUO.tab === item.slot;
       const base = off ? "已关闭" : running ? "运行中" : (item.session_id ? "空闲" : "待开工");
-      // 正在看的那一行直接写「查看中」，一眼分得清「我在看它」和「它在跑」
-      const state = active ? `查看中 · ${base}` : base;
+      const state = base;
       // 亮的框画在整行上：整块（含右边的「···」）一起亮，不是只亮中间那一段
       return `<div class="duo-tab-row${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}">
         <button class="duo-tab${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}"
@@ -1585,9 +1609,6 @@ function duoRenderRail() {
           <span class="duo-tab-model">${esc(item.model_name || "未选模型")}</span>
           <span class="duo-tab-state">${esc(state)}</span>
         </button>
-        <button class="duo-tab-more" type="button" data-lane-more="${esc(item.slot)}"
-          data-pair="${group.pair_id || ""}" data-group="${esc(group.key)}"
-          title="改模型 / 改名 / 换组 / 停止 / 删除">···</button>
       </div>`;
     }).join("");
     return `<div class="duo-group" data-group-box="${esc(group.key)}">
@@ -1597,6 +1618,33 @@ function duoRenderRail() {
       <button class="duo-add" type="button" data-add-group="${esc(group.key)}" data-pair="${group.pair_id || ""}">+ 加入模型</button>
     </div>`;
   }).join("");
+}
+
+/* 只对账、不重建：别的组跑完/自己停了，左轨的「运行中」要跟着落回「空闲」。
+   重建整条左轨会打断悬停和滚动，所以这里只改状态文字和 run/off 类。 */
+async function duoRefreshRailStatus() {
+  const groups = await api("/api/chat/groups").catch(() => null);
+  if (!Array.isArray(groups) || !groups.length) return;
+  DUO.groups = groups;
+  const pairId = duoPairId();
+  document.querySelectorAll("#duo-rail .duo-tab-row").forEach((row) => {
+    const tab = row.querySelector("[data-lane-tab]");
+    if (!tab) return;
+    const pair = Number(tab.dataset.pair || 0);
+    if (pair && pair === pairId) return;   // 当前组以这一栏自己的 running 为准
+    const group = groups.find((item) => Number(item.pair_id) === pair);
+    const lane = group && (group.lanes || []).find((item) => item.slot === tab.dataset.laneTab);
+    if (!lane) return;
+    const running = !!lane.running;
+    const off = lane.active === false;
+    const base = off ? "已关闭" : running ? "运行中" : (lane.session_id ? "空闲" : "待开工");
+    row.classList.toggle("run", running);
+    row.classList.toggle("off", off);
+    tab.classList.toggle("run", running);
+    tab.classList.toggle("off", off);
+    const state = tab.querySelector(".duo-tab-state");
+    if (state) state.textContent = base;
+  });
 }
 
 async function duoRefreshGroups() {

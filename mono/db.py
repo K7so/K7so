@@ -276,6 +276,13 @@ CREATE INDEX IF NOT EXISTS idx_asset_hosts_module ON asset_hosts(module_id);
 CREATE INDEX IF NOT EXISTS idx_kit_runs_kit ON kit_runs(kit_id);
 
 -- 双模型协同：一对会话 = 两条普通会话（各自跑自己的 Agent）+ 一份共享工作目录
+-- 用户点名停过的会话：服务重启后据此跳过，不替他重新开工
+CREATE TABLE IF NOT EXISTS chat_auto_stop (
+    session_id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS chat_pairs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL DEFAULT '',

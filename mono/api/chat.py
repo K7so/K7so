@@ -96,6 +96,8 @@ FOCUS_MAX_ROUNDS = 6
 # 阈值给得宽：正常重连是秒级，切去别的组看一眼更不该被当成走人。
 # 前端切组时也会把正在跑那一栏的流留着，正常情况下根本走不到这条。
 AUTO_OFFLINE_PAUSE = 1800
+# 能力还没验完时，页面断开的容忍时间拉长：这是用户交办到底的活，不能按半小时掐
+AUTO_OFFLINE_PAUSE_COVERAGE = 6 * 3600
 # 这些工具只是「看一眼」，不改变任何东西；整轮只有它们时按「只查不干」对待
 QUERY_ONLY_TOOLS = {
     "list_capabilities",
@@ -370,6 +372,7 @@ async def stop_session(session_id: int, user=Depends(get_current_user)):
     否则用户点了停止，界面停了、后台还在跑（甚至跑完还发「继续」）。
     """
     _session(session_id, user.get("u", ""))
+    mark_auto_stop(session_id, "用户点了停止")
     stopped = cancel_agent(session_id)
     run = _RUNS.get(int(session_id))
     if run and run.task and not run.task.done():
@@ -629,6 +632,7 @@ async def post_message(session_id: int, payload: MessageIn, user=Depends(get_cur
 
     # 用户自己发话了：自动继续的「已停止」标记作废，该接着跑就接着跑
     clear_auto_stop(session_id)
+    clear_auto_stop_mark(session_id)
     ts = now_iso()
     with db() as conn:
         conn.execute(
@@ -741,6 +745,77 @@ def _auto_end(session_id: int, reason: str, rounds: int) -> dict[str, Any]:
     """自动继续收口：事件 + 落库各一份，界面和回放都看得到原因。"""
     _append_progress(session_id, f"自动继续结束：{reason}（共 {rounds} 轮）")
     return {"type": "auto_end", "reason": reason, "rounds": rounds}
+
+
+# ---------------- 断点续跑：被打断之后，没验完的能力接着验 ----------------
+# 服务重启 / 进程被杀 / 平台自己叫停，都会让一条自动继续停在半路。用户看到的是
+# 「我勾的能力还没测完，它自己停了」——这不行。这里把「该不该接着跑」记进库里：
+# 用户点过停止的会话落一行 chat_auto_stop，重启后跳过；其余没验完的，起来接着跑。
+
+
+def mark_auto_stop(session_id: int, reason: str = "") -> None:
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO chat_auto_stop (session_id, at, reason) VALUES (?,?,?) "
+            "ON CONFLICT(session_id) DO UPDATE SET at=excluded.at, reason=excluded.reason",
+            (int(session_id), now_iso(), str(reason or "")[:200]),
+        )
+
+
+def clear_auto_stop_mark(session_id: int) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM chat_auto_stop WHERE session_id=?", (int(session_id),))
+
+
+def resume_candidates(hours: int = 24) -> list[dict[str, Any]]:
+    """哪些会话该接着跑：有用户任务、勾了能力还没验完、没被点名停过、最近还在动。"""
+    if not auto_settings()[0]:
+        return []
+    out: list[dict[str, Any]] = []
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT s.id AS id, s.username AS username, MAX(m.created_at) AS last_at "
+            "FROM chat_sessions s JOIN chat_messages m ON m.session_id=s.id AND m.role='user' "
+            "WHERE s.id NOT IN (SELECT session_id FROM chat_auto_stop) "
+            "AND COALESCE(m.level,'') != 'auto' "
+            "GROUP BY s.id HAVING last_at >= datetime('now','localtime',?)",
+            (f"-{int(hours)} hours",),
+        ).fetchall()
+    for row in rows:
+        sid = int(row["id"])
+        if sid in _RUNS:
+            continue
+        data = coverage.summary(sid)
+        if not data["selected"] or data["pending"] <= 0:
+            continue
+        out.append({"id": sid, "username": str(row["username"] or ""), "pending": data["pending"]})
+    return out
+
+
+def _session_provider(session_id: int) -> str:
+    with db() as conn:
+        row = conn.execute(
+            "SELECT provider FROM chat_lanes WHERE session_id=? AND provider!='' LIMIT 1",
+            (int(session_id),),
+        ).fetchone()
+    return str((row or {})["provider"] or "") if row else ""
+
+
+async def resume_interrupted() -> list[int]:
+    """启动时把被打断的活接回来。返回真的续上的会话 id。"""
+    resumed: list[int] = []
+    try:
+        await asyncio.sleep(3)   # 等库和调度起来
+        for item in resume_candidates():
+            sid = int(item["id"])
+            if sid in _RUNS:
+                continue
+            _append_progress(sid, f"服务重启过，接着把没验完的能力补齐（还剩 {item['pending']} 项）")
+            start_run(sid, _auto_loop(sid, item["username"], _session_provider(sid)))
+            resumed.append(sid)
+    except Exception:   # 续跑失败不能拖垮启动
+        return resumed
+    return resumed
 
 
 def _idle_cap(ledger_open: bool) -> int:
@@ -888,17 +963,24 @@ async def _auto_loop(
         if auto_stopped(session_id):
             yield _auto_end(session_id, "你点了停止，自动继续已关掉", round_index)
             return
-        # 人已经离开很久（关页面 / 休眠）：这一轮跑完就不再接龙，别在后台空烧额度
+        # 人已经离开很久（关页面 / 休眠）：这一轮跑完就不再接龙，别在后台空烧额度。
+        # 但「勾了能力还没验完」是用户明确交办的活——按半小时就掐，他回来只会看到
+        # 「测到一半自己停了」。这种情况放宽到 6 小时，够它把清单跑完。
+        ledger_now = coverage.summary(session_id)
+        ledger_pending = bool(ledger_now["selected"]) and ledger_now["pending"] > 0
+        offline_limit = AUTO_OFFLINE_PAUSE_COVERAGE if ledger_pending else AUTO_OFFLINE_PAUSE
         run = _RUNS.get(int(session_id))
         if (
             run
             and not run.subs
             and run.empty_since
-            and time.monotonic() - run.empty_since > AUTO_OFFLINE_PAUSE
+            and time.monotonic() - run.empty_since > offline_limit
         ):
             yield _auto_end(
                 session_id,
-                "页面断开已超过半小时，自动继续先暂停（不替你白烧额度）；重新打开会话就能接着跑",
+                f"页面断开已超过 {int(offline_limit // 3600) if offline_limit >= 3600 else int(offline_limit // 60)} "
+                f"{'小时' if offline_limit >= 3600 else '分钟'}，自动继续先暂停（不替你白烧额度）；"
+                "重新打开会话就能接着跑",
                 round_index,
             )
             return
@@ -1727,6 +1809,7 @@ async def pair_stop(pair_id: int, lane: str = "", user=Depends(get_current_user)
     for item, session_id in sessions.items():
         if wanted and item != wanted:
             continue
+        mark_auto_stop(session_id, "用户停了这一栏")
         hit = cancel_agent(session_id, "协同会话被停止")
         run = _RUNS.get(int(session_id))
         if run and run.task and not run.task.done():
@@ -1753,6 +1836,7 @@ async def stop_all(user=Depends(get_current_user)):
     for session_id in list(_RUNS.keys()):
         if session_id not in mine:
             continue
+        mark_auto_stop(session_id, "用户点了全部停止")
         hit = cancel_agent(session_id, "全部停止")
         run = _RUNS.get(int(session_id))
         if run and run.task and not run.task.done():

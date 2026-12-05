@@ -1702,15 +1702,14 @@ td.mono-cell, td .mono { font-size: 14px; }
   border: 1px solid var(--line); border-top: 0; border-left: 0;
   background: rgba(8,14,21,.94);
 }
-/* 一个 tab 配一个「···」：改模型 / 改名 / 换组 / 停止 / 删除都在它里面，
-   不用先切到这一组才能动它。框画在整行上，亮起来连「···」一起亮。 */
+/* 一行一个 tab；改模型 / 改名 / 换组 / 停止 / 删除都在栏头的齿轮里，左轨不再挂重复入口 */
 .duo-tab-row {
   display: flex; align-items: stretch; gap: 0;
   border: 1px solid var(--line); background: transparent;
   transition: border-color .15s, background .15s;
 }
 .duo-tab-row:hover { border-color: var(--accent-line); }
-/* 当前查看的那一条：实心亮框 + 左侧竖条 + 很淡的外发光，连右边的「···」一起圈进来。
+/* 当前查看的那一条：实心亮框 + 左侧竖条 + 很淡的外发光。
    其它行一律保持透明底，不跟它抢——两组同时跑也不会看着像「全选中」 */
 .duo-tab-row.active {
   border-color: var(--accent); background: rgba(53,214,240,.14);
@@ -1724,14 +1723,6 @@ td.mono-cell, td .mono { font-size: 14px; }
   transition: color .15s;
 }
 .duo-tab:hover, .duo-tab.active { color: var(--text); }
-.duo-tab-more {
-  flex: none; width: 26px; padding: 0; cursor: pointer;
-  border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--dim);
-  font-family: var(--mono); font-size: 12px; letter-spacing: .06em;
-  transition: color .15s, border-color .15s;
-}
-.duo-tab-row.active .duo-tab-more { color: var(--accent); border-left-color: var(--accent-line); }
-.duo-tab-more:hover { color: var(--accent); }
 .duo-tab-top { display: flex; align-items: center; gap: 6px; }
 .duo-tab-name { font-size: 12.5px; letter-spacing: .02em; }
 .duo-tab-dot { width: 6px; height: 6px; margin-left: auto; background: #3a4652; }

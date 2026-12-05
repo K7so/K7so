@@ -168,10 +168,11 @@ check("域名按栏写回，不广播", "duoRenderDomain(key, data.domains[key])
 check("栏头有独立的域名位", "function duoRenderDomain(" in js and 'class="duo-domain"' in (ROOT / "mono/static/index.html").read_text(encoding="utf-8"))
 check("只有当前查看的那一栏整块亮", ".duo-tab-row.run:not(.active)" in css and ".duo-tab-row.active" in css)
 check("在跑但没在看的那一栏不给底色", "border-color: rgba(53,214,240,.16); background: transparent;" in css)
-check("当前查看的那一行写「查看中」", "查看中 · " in js and "`查看中 · ${base}`" in js)
+check("左轨只写运行状态，不再写「查看中」", "查看中" not in js and "const state = base;" in js)
 check("中间舞台只有当前栏占位并带高亮", ".duo-lane.active {\n  display: flex;\n  border-color: var(--accent-line);" in css)
-check("高亮连「···」一起框进去", ".duo-tab-more" in css and ".duo-tab-row.active .duo-tab-more" in css
-      and "function duoSyncTabRow(" in js and 'class="duo-tab-row${active ? " active"' in js)
+check("高亮画在整行上，三点按钮已并进齿轮", ".duo-tab-row.active" in css
+      and "duo-tab-more" not in css and "function duoSyncTabRow(" in js
+      and 'class="duo-tab-row${active ? " active"' in js)
 check("换组摘掉上一组多出来的栏", 'if (box.dataset.lane !== "a") {\n      box.remove();' in js)
 check("克隆新栏不带别人的对话", "stream.innerHTML = \"\";" in js and "const stream = node.querySelector(\".chat-messages\");" in js)
 check("栏对象带组号，旧对象画不进新组", "pairId: duoPairId()," in js and "owner.pairId !== duoPairId()" in js
@@ -212,14 +213,22 @@ check("共享目录文件清单已删干净", "duoRenderFiles" not in js and "du
       and "duo-files" not in (ROOT / "mono/static/index.html").read_text(encoding="utf-8"))
 
 # 组内每个模型都能改 / 停 / 删
-check("左轨每个模型都有操作入口", "data-lane-more" in js and "function duoLaneMenu(" in js)
+check("左轨不再挂重复入口，操作只在齿轮里", "data-lane-more" not in js and "function duoLaneMenu(" in js)
 check("模型设置弹窗能改名", 'id="duo-menu-label"' in js and "label: name" in js)
 check("模型设置弹窗能换模型", 'id="duo-menu-model"' in js and "provider: q(\"duo-menu-model\").value" in js)
 check("模型设置弹窗能换组", 'id="duo-menu-group"' in js and "group: String(q(\"duo-menu-group\")" in js)
 check("模型设置弹窗能单独停这一栏", "duo-menu-stop" in js and "/stop?lane=" in js)
 check("模型设置弹窗能删这一栏", "duo-menu-del" in js and "/lanes/${key}`, { method: \"DELETE\" }" in js)
-check("操作入口有样式", ".duo-tab-more" in css and ".duo-tab-row" in css)
+check("左轨行样式还在", ".duo-tab-row" in css and ".duo-tab-state" in css)
 check("删除后镜头留在原组或退到有模型的组", "async function duoReopen(" in js)
+
+# 状态不能骗人：跑完 / 服务重启后要自己落回「空闲」，在跑的时候不能一片安静
+check("别的组的状态每几秒跟服务端对账", "duoRefreshRailStatus" in js and "DUO.pollTick % 3 === 0" in js)
+check("对账只改状态不重建左轨", "async function duoRefreshRailStatus(" in js
+      and "row.classList.toggle(\"run\", running);" in js)
+check("服务端说没在跑就摘掉死连接", "lane.stale >= 3" in js and "lane.ctrl.abort();" in js)
+check("在跑但没状态时兜底写「思考中」", 'if (lane.running && !lane.waiting) return "思考中…";' in js)
+check("等用户确认时不算思考", "lane.waiting = true;" in js and "lane.waiting = false;" in js)
 
 print()
 bad = [name for name, ok, _ in RESULTS if not ok]
