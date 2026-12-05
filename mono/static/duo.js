@@ -72,6 +72,11 @@ function duoEnsureLaneDom(slot) {
   });
   const name = node.querySelector(".duo-lane-name");
   if (name) name.textContent = `模型${slot.toUpperCase()}`;
+  // 克隆是深拷贝：模板里如果正摆着别人的对话，会原样复制到新栏。
+  // 内容一律由 duoRender 按这一栏自己的消息重画，这里先清空，避免一两帧里露出别人的话
+  const stream = node.querySelector(".chat-messages");
+  if (stream) stream.innerHTML = "";
+  node.querySelectorAll(".duo-lane-menu").forEach((menu) => menu.classList.add("hidden"));
   const placeholder = node.querySelector("textarea");
   if (placeholder) placeholder.placeholder = `只交代模型${slot.toUpperCase()}，例如：你负责跑接口清单`;
   document.getElementById("duo-stage").appendChild(node);
@@ -85,6 +90,8 @@ function duoEl(key) {
 function duoLaneNew(key) {
   return {
     key,
+    // 这一栏属于哪个组：所有写入都先核对它，换组后旧对象再也画不进新组的 DOM
+    pairId: duoPairId(),
     sessionId: 0,
     provider: "",
     modelName: "",
@@ -195,6 +202,14 @@ function duoShowLane(key, focus) {
     duoSyncTabRow(tab);
   });
   try { localStorage.setItem("duo.tab", want); } catch (error) { /* 隐身模式忽略 */ }
+  // 切过去就把「查看中」挂到新选中那一行、从别处摘掉：文字和框同时到位
+  document.querySelectorAll("[data-lane-tab]").forEach((tab) => {
+    if (Number(tab.dataset.pair || 0) !== pairId) return;
+    const text = tab.querySelector(".duo-tab-state");
+    if (!text) return;
+    const base = text.textContent.replace(/^查看中 · /, "");
+    text.textContent = tab.classList.contains("active") ? `查看中 · ${base}` : base;
+  });
   // 藏起来的时候量不到高度，切回来要重新贴到底
   const lane = DUO.lanes[want];
   if (lane && lane.sessionId) duoRender(want, "bottom");
@@ -208,6 +223,18 @@ function duoStoredTab() {
   } catch (error) {
     return duoLaneKeys()[0];
   }
+}
+
+/* 上次看的是哪一组：刷新回原处，不让人从 L 组被弹回 P 组 */
+function duoSavedPair() {
+  try { return Number(localStorage.getItem("duo.pair") || 0) || 0; } catch (error) { return 0; }
+}
+
+function duoSavePair(pairId) {
+  try {
+    if (pairId) localStorage.setItem("duo.pair", String(Number(pairId)));
+    else localStorage.removeItem("duo.pair");
+  } catch (error) { /* 隐身模式忽略 */ }
 }
 
 /* 清空一栏的对话记录：会话、记忆、工作目录都保留，只是把这一栏翻篇 */
@@ -311,7 +338,13 @@ function duoSetState(key) {
   }
   if (tab) {
     const tabState = tab.querySelector(".duo-tab-state");
-    if (tabState) tabState.textContent = chip.textContent;
+    // 左轨第一行永远答得出「现在在看谁」：当前这一栏额外挂「查看中」，
+    // 别的组在跑也只会写「运行中」，不会两行都像被选中
+    if (tabState) {
+      tabState.textContent = tab.classList.contains("active")
+        ? `查看中 · ${chip.textContent}`
+        : chip.textContent;
+    }
     const tabModel = tab.querySelector(".duo-tab-model");
     if (tabModel) tabModel.textContent = lane.modelName || "未选模型";
     const tabName = tab.querySelector(".duo-tab-name");
@@ -406,7 +439,11 @@ function duoMemoryOptions(selected) {
 }
 
 async function duoFillMemories() {
+  const seqAt = DUO.openSeq || 0;
+  const pairAt = duoPairId();
   const data = await api("/api/memory/spaces").catch(() => ({ spaces: [] }));
+  // 取列表这段时间里又换了组：这份结果只对上一组有意义，别往新组的 DOM 上写
+  if ((DUO.openSeq || 0) !== seqAt || duoPairId() !== pairAt) return;
   DUO.memories = data.spaces || [];
   duoLaneKeys().forEach((key) => {
     const select = document.getElementById(`duo-${key}-memory`);
@@ -500,6 +537,8 @@ function duoBubble(message, index, role) {
 function duoRender(key, anchor) {
   const lane = DUO.lanes[key];
   const box = duoEl(key);
+  // 栏对象还带着上一组的组号：这一笔不属于当前组，一个像素都不许画
+  if (lane && lane.pairId && lane.pairId !== duoPairId()) return;
   if (!lane || !box) return;
   if (!lane.sessionId) {
     box.innerHTML = duoReadyProviders().length
@@ -610,6 +649,7 @@ function duoEvent(key, event, owner) {
   // 这条流属于哪一栏，就只写哪一栏：换组之后 DUO.lanes[key] 已经是别的组的同名栏，
   // 旧流再来一条就会把 P 组的对话写进 L 组。owner 不在编上就直接丢掉。
   if (owner && DUO.lanes[key] !== owner) return;
+  if (owner && owner.pairId && owner.pairId !== duoPairId()) return;
   const lane = owner || DUO.lanes[key];
   if (!lane || !event || !event.type) return;
   const messages = lane.messages;
@@ -831,7 +871,7 @@ async function duoAttach(key) {
   lane.running = false;
   lane.typing = "";
   // 换组之后别再动当前这一栏：收尾只写回它自己的对象
-  if (DUO.lanes[key] !== lane) return;
+  if (DUO.lanes[key] !== lane || (lane.pairId && lane.pairId !== duoPairId())) return;
   duoSetState(key);
   duoRender(key, "");
   duoReload(key, true).catch(() => {});
@@ -843,6 +883,7 @@ async function duoReload(key, quiet) {
   if (!lane || !lane.sessionId) return;
   const detail = await api(`/api/chat/sessions/${lane.sessionId}`);
   if (DUO.lanes[key] !== lane) return;
+  if (lane.pairId && lane.pairId !== duoPairId()) return;
   lane.messages = duoFromDetail(detail);
   lane.seq = Math.max(lane.seq, Number(detail.seq || 0));
   if (!quiet) duoRender(key, "bottom");
@@ -852,6 +893,7 @@ async function duoReload(key, quiet) {
 /* 草稿态：还没建配对，但界面照样是两栏，选好模型写一句话就自动建 */
 function duoDraft() {
   DUO.pair = null;
+  duoSavePair(0);
   DUO.notes = [];
   DUO.lastNote = 0;
   const title = document.getElementById("duo-title");
@@ -1014,8 +1056,9 @@ async function duoDecide(key, actionId, approve, button) {
 }
 
 async function duoStopAll() {
-  if (!DUO.pair) return;
-  await api(`/api/chat/pairs/${DUO.pair.id}/stop`, { method: "POST" });
+  // 「全部停止」= 所有组、所有栏，不只是当前这一组：以前只停当前组，
+  // 另一个组还在后台跑，点完看着它继续动，就会觉得这个按钮没用
+  await api("/api/chat/stop-all", { method: "POST" });
   duoLaneKeys().forEach((key) => {
     const lane = DUO.lanes[key];
     if (!lane) return;
@@ -1025,7 +1068,9 @@ async function duoStopAll() {
     duoSetState(key);
     duoRender(key, "");
   });
-  toast("组里所有模型都已停止");
+  // 别的组的状态在左轨上是服务端快照，重新取一次才会从「运行中」变成「空闲」
+  await duoRefreshGroups().catch(() => {});
+  toast("所有模型都已停止");
 }
 
 /* 栏头的「当前测试」：只认这一栏自己的域名，别的组、别的栏一概不碰 */
@@ -1077,8 +1122,13 @@ function duoRenderNotes() {  const list = document.getElementById("duo-peer-list
 
 async function duoPollNotes() {
   if (!DUO.pair) return;
+  // 这一拍问的是哪一组、哪一次打开：请求飞在路上时用户可能已经切走了，
+  // 回来直接往「当前组」写，就会把 P 组的运行状态/域名糊到 L 组头上
+  const pairId = Number(DUO.pair.id);
+  const seqAt = DUO.openSeq || 0;
   try {
-    const data = await api(`/api/chat/pairs/${DUO.pair.id}/notes?after=${DUO.lastNote}`);
+    const data = await api(`/api/chat/pairs/${pairId}/notes?after=${DUO.lastNote}`);
+    if (seqAt !== (DUO.openSeq || 0) || duoPairId() !== pairId) return;
     if (data.notes && data.notes.length) {
       DUO.notes = DUO.notes.concat(data.notes);
       DUO.lastNote = Number(data.last || DUO.lastNote);
@@ -1167,17 +1217,31 @@ async function duoRefreshHistory() {
 }
 
 async function duoOpenPair(pairId) {
+  // 每打开一次就发一个号：连点两个组时，先发的那次可能后回来，
+  // 不拦就会把界面糊成上一次点的那组（刷新时 boot 与点击并发更容易撞上）
+  const seq = (DUO.openSeq || 0) + 1;
+  DUO.openSeq = seq;
   const data = await api(`/api/chat/pairs/${pairId}`);
-  // 换组前把上一组的栏彻底丢掉：DUO.lanes 是按 slot 存的，留着旧对象
-  // 会让 L 组的 a 读到 P 组 a 的 session / 运行状态，两边就串了
+  if (seq !== DUO.openSeq) return;
+  // 换组前把上一组的栏丢掉：DUO.lanes 是按 slot 存的，留着旧对象
+  // 会让 L 组的 a 读到 P 组 a 的 session / 运行状态，两边就串了。
+  // 但**正在跑的那一栏不能掐流**——切过去看一眼别的组，不等于这一组下班：
+  // 流一断，后端就当成「页面没人看」，两分钟后就自己把任务停了（用户看到的「它自己停止」）。
+  // 流继续挂着，事件按组号认领，认不上就丢，切回来再按库里的内容重画。
   Object.values(DUO.lanes || {}).forEach((old) => {
-    if (old && old.ctrl) {
+    if (!old) return;
+    if (old.running && old.ctrl) {
+      old.background = true;
+      return;
+    }
+    if (old.ctrl) {
       try { old.ctrl.abort(); } catch (error) { /* 已经关了就算了 */ }
       old.ctrl = null;
     }
   });
   DUO.lanes = {};
   DUO.pair = data.pair;
+  duoSavePair(data.pair.id);
   DUO.group = String(data.group || data.pair.group_key || "P").toUpperCase();
   DUO.labels = data.names ? { ...data.names } : {};
   DUO.names = { a: duoLabel("a"), b: duoLabel("b") };
@@ -1187,6 +1251,12 @@ async function duoOpenPair(pairId) {
   // 换组先把舞台擦干净：新组里没有的栏也不能留着上一组的对话 / 域名 / 状态，
   // 否则切过去看到的还是 P 组的聊天（「L 组任务变成跟 P 组一样」就是这么来的）
   document.querySelectorAll("#duo-stage .duo-lane").forEach((box) => {
+    // 上一组多出来的栏（比如 P 有 c、L 只有 a/b）直接摘掉，别只靠 display:none：
+    // 样式没跟上时隐藏不生效，几个栏会一起露出来，看着就是「全亮」「全是上一个人」
+    if (box.dataset.lane !== "a") {
+      box.remove();
+      return;
+    }
     const stream = box.querySelector(".chat-messages");
     if (stream) stream.innerHTML = "";
     const host = box.querySelector(".duo-domain-v");
@@ -1195,6 +1265,7 @@ async function duoOpenPair(pairId) {
     if (chip) chip.classList.remove("on");
     const state = box.querySelector(".duo-state");
     if (state) state.textContent = "选模型";
+    box.querySelectorAll(".duo-lane-menu").forEach((menu) => menu.classList.add("hidden"));
   });
   duoShowDuo();
   document.getElementById("duo-title").textContent = data.pair.title || `${DUO.group} 组协同`;
@@ -1330,9 +1401,12 @@ async function duoBoot() {
   // 三组一起取回来：左轨要按组排，不是只显示当前这一对
   const groups = await duoRefreshGroups();
   const alive = groups.filter((group) => group.pair_id && group.lanes && group.lanes.length);
-  const target = DUO.pair && alive.some((group) => Number(group.pair_id) === Number(DUO.pair.id))
-    ? DUO.pair.id
-    : (alive.length ? alive[0].pair_id : 0);
+  // 刷新要回到「刚才在看的那一组」，不能永远跳回第一个组：
+  // 在 L 组里刷新一下就被拽回 P 组，看着就像 L 组变成了 P 组的内容
+  const saved = duoSavedPair();
+  const target = Number(DUO.pair ? DUO.pair.id : 0)
+    || (saved && alive.some((group) => Number(group.pair_id) === saved) ? saved : 0)
+    || (alive.length ? alive[0].pair_id : 0);
   if (target) {
     await duoOpenPair(target);
   } else {
@@ -1498,7 +1572,9 @@ function duoRenderRail() {
       const running = current ? !!lane.running : !!item.running;
       const off = current ? lane.active === false : item.active === false;
       const active = current && DUO.tab === item.slot;
-      const state = off ? "已关闭" : running ? "运行中" : (item.session_id ? "空闲" : "待开工");
+      const base = off ? "已关闭" : running ? "运行中" : (item.session_id ? "空闲" : "待开工");
+      // 正在看的那一行直接写「查看中」，一眼分得清「我在看它」和「它在跑」
+      const state = active ? `查看中 · ${base}` : base;
       // 亮的框画在整行上：整块（含右边的「···」）一起亮，不是只亮中间那一段
       return `<div class="duo-tab-row${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}">
         <button class="duo-tab${active ? " active" : ""}${running ? " run" : ""}${off ? " off" : ""}"

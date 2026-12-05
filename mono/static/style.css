@@ -1680,8 +1680,17 @@ td.mono-cell, td .mono { font-size: 14px; }
   display: none; flex-direction: column; min-width: 0; min-height: 0;
   border: 1px solid var(--line); border-top: 0; background: rgba(6,11,17,.94);
 }
-/* 一个页面只摆一个会话：A、B 住在同一个舞台里，只让选中的那一栏占位 */
-.duo-lane.active { display: flex; }
+/* 一个页面只摆一个会话：A、B 住在同一个舞台里，只让选中的那一栏占位。
+   占位的那一栏自己带一圈高亮：光左轨亮还不够，中间这块也要一眼看出「现在在看谁」 */
+.duo-lane.active {
+  display: flex;
+  border-color: var(--accent-line);
+  box-shadow: inset 0 0 0 1px rgba(53,214,240,.22), 0 0 22px rgba(53,214,240,.06);
+}
+.duo-lane.active .duo-lane-head {
+  background: linear-gradient(90deg, rgba(53,214,240,.10), rgba(53,214,240,.02) 55%, transparent);
+  box-shadow: inset 0 2px 0 var(--accent);
+}
 .duo-stage { display: flex; min-width: 0; min-height: 0; }
 .duo-stage > .duo-lane { flex: 1; }
 
@@ -1700,9 +1709,11 @@ td.mono-cell, td .mono { font-size: 14px; }
   transition: border-color .15s, background .15s;
 }
 .duo-tab-row:hover { border-color: var(--accent-line); }
+/* 当前查看的那一条：实心亮框 + 左侧竖条 + 很淡的外发光，连右边的「···」一起圈进来。
+   其它行一律保持透明底，不跟它抢——两组同时跑也不会看着像「全选中」 */
 .duo-tab-row.active {
-  border-color: var(--accent); background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent), 0 0 0 1px rgba(53,214,240,.16);
+  border-color: var(--accent); background: rgba(53,214,240,.14);
+  box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px rgba(53,214,240,.28), 0 0 18px rgba(53,214,240,.12);
 }
 .duo-tab-row.off { opacity: .6; }
 .duo-tab {
@@ -1730,9 +1741,9 @@ td.mono-cell, td .mono { font-size: 14px; }
 }
 @keyframes duo-blink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 /* 只有「正在看的那一只」整块亮：别的栏在跑也只闪小点、状态写「运行中」，
-   不跟当前选中的抢——否则两组同时跑时，看起来像同时选中了两个模型 */
+   底色一律透明——否则两组同时跑时，看起来像同时选中了两个模型 */
 .duo-tab-row.run:not(.active) {
-  border-color: rgba(53,214,240,.22); background: rgba(53,214,240,.045);
+  border-color: rgba(53,214,240,.16); background: transparent;
 }
 .duo-tab.run:not(.active) { color: var(--muted); }
 .duo-tab-row.run:not(.active) .duo-tab-state { color: var(--muted); }

@@ -882,7 +882,7 @@ def main() -> int:
                 check(name, False, "缺少 session id")
 
         # 台账没清空时：空转不再收手。用户要的是「自动继续不会停」，
-        # 20 轮上限已经取消，只剩三个刹车：点停止 / 等他拍板 / 页面断开两分钟。
+        # 20 轮上限已经取消，只剩三个刹车：点停止 / 等他拍板 / 页面断开半小时。
         import mono.api.chat as _chat_mod
         import mono.engine.agent as _agent_mod2
 

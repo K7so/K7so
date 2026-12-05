@@ -322,7 +322,7 @@ check("左轨文案就叫模型", "模型A" in html and "模型B" in html and "�
 check("两栏同住一个舞台", 'id="duo-stage"' in html and html.index('id="duo-stage"') < html.index('data-lane="a"'))
 check("默认只摆A这一栏", 'class="duo-lane active" data-lane="a"' in html and 'class="duo-lane" data-lane="b"' in html)
 check("左轨在最左、协同记录在最右", html.index('id="duo-rail"') < html.index('id="duo-stage"') < html.index('id="duo-peer-list"'))
-check("只显示选中那一栏", ".duo-lane.active { display: flex; }" in css and "display: none; flex-direction: column" in css)
+check("只显示选中那一栏", ".duo-lane.active {\n  display: flex;" in css and "display: none; flex-direction: column" in css)
 check("切换栏只换舞台内容", "function duoShowLane(" in js and "data-lane-tab" in js)
 check("切回来重新贴到底", 'duoRender(want, "bottom")' in js)
 check("左轨头两行是模型与状态", 'id="duo-a-name"' in html and 'id="duo-a-state"' in html and ".duo-tab-top" in css)

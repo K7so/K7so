@@ -93,8 +93,9 @@ AUTO_RETRY_DELAY = 3
 # 一件事该做完就做完，跑不完说明卡住了，接着跑只会把同一句话重复一遍。
 FOCUS_MAX_ROUNDS = 6
 # 页面断开超过这么久（没有任何订阅者）就不再往下接龙：人已经走了，接着跑纯烧额度。
-# 阈值给得宽：正常重连是秒级，只有休眠 / 关页面才会空这么久。
-AUTO_OFFLINE_PAUSE = 120
+# 阈值给得宽：正常重连是秒级，切去别的组看一眼更不该被当成走人。
+# 前端切组时也会把正在跑那一栏的流留着，正常情况下根本走不到这条。
+AUTO_OFFLINE_PAUSE = 1800
 # 这些工具只是「看一眼」，不改变任何东西；整轮只有它们时按「只查不干」对待
 QUERY_ONLY_TOOLS = {
     "list_capabilities",
@@ -897,7 +898,7 @@ async def _auto_loop(
         ):
             yield _auto_end(
                 session_id,
-                "页面已经断开两分钟，自动继续先暂停（不替你白烧额度）；重新打开会话就能接着跑",
+                "页面断开已超过半小时，自动继续先暂停（不替你白烧额度）；重新打开会话就能接着跑",
                 round_index,
             )
             return
@@ -1732,6 +1733,33 @@ async def pair_stop(pair_id: int, lane: str = "", user=Depends(get_current_user)
             run.task.cancel()
             hit = True
         stopped[item] = bool(hit)
+    return {"ok": True, "stopped": stopped}
+
+
+@router.post("/stop-all")
+async def stop_all(user=Depends(get_current_user)):
+    """「全部停止」就是真的全部：这个人名下所有在跑的会话，跨组、含单模型会话。
+
+    以前顶栏那个按钮只停了当前这一组，L 组还在后台跑，用户点完看见它还在动，
+    自然觉得「全部停止没什么用」。
+    """
+    username = user.get("u", "")
+    with db() as conn:
+        mine = {
+            int(row[0])
+            for row in conn.execute("SELECT id FROM chat_sessions WHERE username=?", (username,))
+        }
+    stopped: dict[str, bool] = {}
+    for session_id in list(_RUNS.keys()):
+        if session_id not in mine:
+            continue
+        hit = cancel_agent(session_id, "全部停止")
+        run = _RUNS.get(int(session_id))
+        if run and run.task and not run.task.done():
+            run.task.cancel()
+            hit = True
+        stopped[str(session_id)] = bool(hit)
+    audit(username, "pair_stop_all", f"全部停止：{len(stopped)} 个会话")
     return {"ok": True, "stopped": stopped}
 
 

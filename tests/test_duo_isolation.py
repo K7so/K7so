@@ -167,8 +167,47 @@ check("换组先擦掉舞台上的旧对话", "stream.innerHTML = \"\";" in js a
 check("域名按栏写回，不广播", "duoRenderDomain(key, data.domains[key])" in js)
 check("栏头有独立的域名位", "function duoRenderDomain(" in js and 'class="duo-domain"' in (ROOT / "mono/static/index.html").read_text(encoding="utf-8"))
 check("只有当前查看的那一栏整块亮", ".duo-tab-row.run:not(.active)" in css and ".duo-tab-row.active" in css)
+check("在跑但没在看的那一栏不给底色", "border-color: rgba(53,214,240,.16); background: transparent;" in css)
+check("当前查看的那一行写「查看中」", "查看中 · " in js and "`查看中 · ${base}`" in js)
+check("中间舞台只有当前栏占位并带高亮", ".duo-lane.active {\n  display: flex;\n  border-color: var(--accent-line);" in css)
 check("高亮连「···」一起框进去", ".duo-tab-more" in css and ".duo-tab-row.active .duo-tab-more" in css
       and "function duoSyncTabRow(" in js and 'class="duo-tab-row${active ? " active"' in js)
+check("换组摘掉上一组多出来的栏", 'if (box.dataset.lane !== "a") {\n      box.remove();' in js)
+check("克隆新栏不带别人的对话", "stream.innerHTML = \"\";" in js and "const stream = node.querySelector(\".chat-messages\");" in js)
+check("栏对象带组号，旧对象画不进新组", "pairId: duoPairId()," in js and "owner.pairId !== duoPairId()" in js
+      and "lane.pairId !== duoPairId()" in js)
+check("刷新回到上次看的那一组", "duoSavedPair()" in js and "localStorage.setItem(\"duo.pair\"" in js
+      and "const saved = duoSavedPair();" in js)
+check("连点两个组时旧请求作废", "const seq = (DUO.openSeq || 0) + 1;" in js and "if (seq !== DUO.openSeq) return;" in js)
+check("轮询晚到的结果不写进新组", "if (seqAt !== (DUO.openSeq || 0) || duoPairId() !== pairId) return;" in js)
+check("记忆列表晚到也不往新组写", "if ((DUO.openSeq || 0) !== seqAt || duoPairId() !== pairAt) return;" in js)
+check("切组不掐断正在跑的那一栏", "if (old.running && old.ctrl) {" in js and "old.background = true;" in js)
+check("全部停止走全局接口", '"/api/chat/stop-all"' in js and "所有模型都已停止" in js)
+
+# ---------------- 全部停止：跨组、含单模型 ----------------
+
+async def _stop_all_case():
+    async def never():
+        while True:
+            await asyncio.sleep(0.05)
+            yield {"type": "status", "message": "跑着"}
+
+    run_p = chat_api.start_run(sid_p, never())
+    run_l = chat_api.start_run(sid_l, never())
+    await asyncio.sleep(0.15)
+    out = await chat_api.stop_all({"u": "admin"})
+    await asyncio.sleep(0.15)
+    return out, run_p, run_l
+
+
+stop_out, run_p, run_l = asyncio.run(_stop_all_case())
+stopped_map = stop_out.get("stopped", {}) if isinstance(stop_out, dict) else {}
+check(
+    "全部停止把两个组都停了",
+    bool(stopped_map.get(str(sid_p)) and stopped_map.get(str(sid_l))),
+    str(stop_out),
+)
+check("全部停止后两条任务真的结束", run_p.task.done() and run_l.task.done())
 check("共享目录文件清单已删干净", "duoRenderFiles" not in js and "duo-files" not in css
       and "duo-files" not in (ROOT / "mono/static/index.html").read_text(encoding="utf-8"))
 
