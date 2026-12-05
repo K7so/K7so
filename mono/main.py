@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 
 from fastapi import Depends, FastAPI, Response
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import (
@@ -65,17 +65,44 @@ for module in (
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+FRONTEND_FILES = ("app.js", "duo.js", "style.css", "index.html")
+
+
+def frontend_build() -> str:
+    """按静态文件的「内容」算版本号。
+
+    以前是手写 v=20261205c，改完文件忘了改这个串，浏览器就一直用缓存里的旧脚本，
+    界面和代码对不上。改成每次请求现算：任何一个文件变了，资源 URL 立刻跟着变，
+    不可能再出现「代码是新的、页面是旧的」。
+    """
+    digest = hashlib.md5()
+    for name in FRONTEND_FILES:
+        path = STATIC_DIR / name
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(name.encode())
+    return digest.hexdigest()[:10]
+
+
 @app.middleware("http")
 async def revalidate_frontend(request, call_next):
     response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith("/static/"):
+    path = request.url.path
+    if path == "/":
+        # 入口页不进缓存：拿到的一定是带最新 __BUILD__ 的那份
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+    elif path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
 
 
 @app.get("/")
 async def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    build = frontend_build()
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = html.replace("__BUILD__", build).replace("__VERSION__", APP_VERSION)
+    return Response(content=html, media_type="text/html; charset=utf-8")
 
 
 @app.get("/favicon.ico")
@@ -85,4 +112,4 @@ async def favicon():
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "name": APP_NAME, "version": APP_VERSION}
+    return {"ok": True, "name": APP_NAME, "version": APP_VERSION, "build": frontend_build()}

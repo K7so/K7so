@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>K7so // Agent 自动化渗透测试平台</title>
-<link rel="stylesheet" href="/static/style.css?v=20261205c">
+<link rel="stylesheet" href="/static/style.css?v=__BUILD__">
 </head>
 <body>
 
@@ -29,7 +29,7 @@
       <span>仅限已授权资产的渗透测试</span>
     </div>
   </div>
-  <div class="login-meta">K7so v3.7.12 · AUTHORIZED USE ONLY</div>
+  <div class="login-meta">K7so v__VERSION__ · 构建 __BUILD__ · AUTHORIZED USE ONLY</div>
 </div>
 
 <div id="disclaimer-screen" class="login-screen hidden">
@@ -86,6 +86,7 @@
       </div>
       <div class="top-right">
         <span id="clock" class="clock"></span>
+        <span class="pill ver" id="app-ver" title="页面版本号：与服务器不一致说明这一页是旧的，刷新即可">v__VERSION__</span>
         <span class="pill"><span class="dot"></span>ONLINE</span>
       </div>
     </header>
@@ -666,7 +667,29 @@
 
 <div id="modal-root"></div>
 <div id="toast" class="toast"></div>
-<script src="/static/app.js?v=20261205c"></script>
-<script src="/static/duo.js?v=20261205c"></script>
+<script src="/static/app.js?v=__BUILD__"></script>
+<script src="/static/duo.js?v=__BUILD__"></script>
+<script>
+/* 页面自检：服务器上的前端换了新版本（build 变了），就把这一页重载成新的。
+   起因：改了 duo.js 之后，用户开着的旧标签页一直用老脚本，看着像「代码没改」。 */
+(function () {
+  var build = "__BUILD__";
+  if (!build || build.indexOf("__") === 0) return;
+  var busy = false;
+  function check() {
+    if (busy || document.hidden) return;
+    busy = true;
+    fetch("/api/health", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.build && d.build !== build) location.reload();
+      })
+      .catch(function () {})
+      .then(function () { busy = false; });
+  }
+  setInterval(check, 60000);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) check(); });
+})();
+</script>
 </body>
 </html>
