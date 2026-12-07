@@ -136,11 +136,20 @@ def response_packet_text(resp: httpx.Response, body: str = "") -> str:
     return "\n".join(head) + "\n\n" + (body or "")[:1200]
 
 
+# 敏感路径（/.env、/phpinfo.php、/server-status…）的间隔倍数：
+# 这些路径是 WAF 规则表里的重点目标，密集打过去最容易触发拦截
+SENSITIVE_PATH_FACTOR = 4.0
+
+
 class HostPacer:
     """同一主机两次请求之间留最小间隔。
 
     目标站前面的 WAF 先按频率拦：并发 24 一路打过去，第一批就被判成扫描器。
     这里按主机串行 + 间隔（不同主机之间仍然并发），慢一点，但不会被整段封掉。
+
+    「敏感路径」是另一类风险：/.env、/phpinfo.php、/server-status 这些路径本身
+    就是 WAF 规则表里的重点目标，逐个连续打过去很容易触发拦截规则。
+    所以这类请求单独用更大的间隔，宁可慢，也不能一整段路径都被封。
     """
 
     def __init__(self, gap: float):
@@ -148,14 +157,15 @@ class HostPacer:
         self._locks: dict[str, asyncio.Lock] = {}
         self._last: dict[str, float] = {}
 
-    async def wait(self, url: str) -> None:
+    async def wait(self, url: str, sensitive: bool = False) -> None:
         if self.gap <= 0:
             return
         host = urlparse(str(url or "")).netloc.lower()
         lock = self._locks.setdefault(host, asyncio.Lock())
         async with lock:
             now = asyncio.get_running_loop().time()
-            delay = self.gap - (now - self._last.get(host, 0.0))
+            gap = self.gap * (SENSITIVE_PATH_FACTOR if sensitive else 1.0)
+            delay = gap - (now - self._last.get(host, 0.0))
             if delay > 0:
                 await asyncio.sleep(delay)
             self._last[host] = asyncio.get_running_loop().time()
@@ -172,7 +182,7 @@ async def fetch_sensitive_paths(
         url = base_url.rstrip("/") + path
         try:
             if pacer is not None:
-                await pacer.wait(url)
+                await pacer.wait(url, sensitive=True)
             resp = await client.get(url, timeout=6)
         except Exception:
             continue

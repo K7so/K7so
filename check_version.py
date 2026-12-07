@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.27"
+EXPECTED_VERSION = "3.7.28"
 EXPECTED_BUILD = "BUILD_PLACEHOLDER"
 
 MARKS = [
@@ -27,9 +27,13 @@ MARKS = [
     ("卡片副行的类名", "mono/static/app.js", 'class="chat-finding-sub"'),
     ("卡片标题样式", "mono/static/style.css", ".chat-msg.progress.highlight .chat-finding-head {"),
     ("台账推回硬上限", "mono/engine/agent.py", "MAX_LEDGER_PUSHES = 80"),
+    ("攻击特征识别", "mono/engine/shell.py", "def aggressive_marker("),
+    ("WAF 连续被拦计数", "mono/engine/shell.py", "_HOST_STRIKES"),
+    ("限速跨线程加锁", "mono/engine/shell.py", "_PACE_LOCK = threading.Lock()"),
+    ("敏感路径放大间隔", "mono/engine/checks.py", "SENSITIVE_PATH_FACTOR = 4.0"),
+    ("思考中文案过期回落", "mono/static/duo.js", "DUO_TYPING_STALE_MS"),
+    ("下发后的宽限期", "mono/static/duo.js", "DUO_RUN_GRACE_MS"),
     ("没勾的能力不测", "mono/engine/capabilities.py", "明确关掉"),
-    ("按主机限速", "mono/engine/shell.py", "def _pace(key: str) -> int:"),
-    ("WAF 识别", "mono/engine/shell.py", "def waf_signal("),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
@@ -84,7 +88,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.27，含台账推回上限与「没勾不测」）" if verdict
+    print("结论：这份源码是新的（v3.7.28，含 WAF 阶梯退避与「思考中」兜底）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 

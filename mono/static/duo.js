@@ -318,6 +318,7 @@ async function duoStopLane(key) {
   lane.running = false;
   lane.typing = "";
   lane.waiting = false;
+  lane.dispatchedAt = 0;
   duoSetState(key);
   duoRender(key, "");
   toast(`${duoLabel(key)} 已停止`);
@@ -526,12 +527,25 @@ function duoFromDetail(detail) {
 
 /* 正在跑就一定有提示：后端有些阶段只发工具事件、不发 status，此前会出现
    「还在干活但界面一片安静」。这里兜一层，只要 running 就至少写「思考中…」，
-   等它自己发了更具体的状态再覆盖。等用户点确认/选项卡时不算思考。 */
+   等它自己发了更具体的状态再覆盖。等用户点确认/选项卡时不算思考。
+
+   另一头的问题：没挂流的栏（浏览器同站只给 6 条连接，只能给当前栏挂流）
+   收到的事件有限，lane.typing 会一直停在「已下发，等它接话」那句旧话上，
+   而且它把下面的「思考中…」兜底挡住了——界面看着像卡住。
+   所以这里加一条：typing 超过 STALE 毫秒没更新，就当它是陈旧文案，
+   回落成「思考中…」，至少让用户看得出这一栏还在跑。 */
+const DUO_TYPING_STALE_MS = 4000;
+/* 下发后的宽限期：任务刚发出去时，服务端的后台表里还没有这一条，
+   头几拍的 running 一定是 false。这段时间里以本地状态为准，
+   别让「思考中…」闪一下就没了。 */
+const DUO_RUN_GRACE_MS = 12000;
+
 function duoTypingText(lane) {
   const text = String(lane.typing || "");
-  if (text) return text;
+  const stale = lane.typingAt && (Date.now() - Number(lane.typingAt)) > DUO_TYPING_STALE_MS;
+  if (text && !stale) return text;
   if (lane.running && !lane.waiting) return "思考中…";
-  return "";
+  return text;
 }
 
 function duoTypingHtml(lane) {
@@ -1039,6 +1053,10 @@ async function duoSay(keys, text) {
     item.typing = "已下发，等它接话";
     item.typingAt = Date.now();
     item.pinned = true;
+    // 宽限期从这一刻算起：这段时间里服务端还没登记这一轮，
+    // 不能因为对不上 running 就把「思考中…」掐掉
+    item.dispatchedAt = Date.now();
+    item.running = true;
     // 新一轮的事件序号是从 1 重新数的，不重置就会把重连游标停在上一轮末尾
     item.seq = 0;
     duoRender(key, "bottom");
@@ -1107,6 +1125,7 @@ async function duoStopAll() {
     lane.running = false;
     lane.typing = "";
     lane.waiting = false;
+    lane.dispatchedAt = 0;
     duoSetState(key);
     duoRender(key, "");
   });
@@ -1194,10 +1213,22 @@ async function duoPollNotes() {
       const lane = DUO.lanes[key];
       if (!lane) return;
       const running = !!(data.running && data.running[key]);
+      // 刚下发的任务还没进服务端的后台表（_RUN_TOKENS），这几拍里 running 一定是 false。
+      // 这时候要是按「服务端说没在跑」去摘流，界面上的「思考中…」会闪一下就没了——
+      // 看着就是「话发出去了，模型没反应」。所以下发后有一段宽限期，期内一律以本地为准。
+      let graceLeft = lane.dispatchedAt
+        ? (Number(lane.dispatchedAt) + DUO_RUN_GRACE_MS) - Date.now()
+        : 0;
+      if (graceLeft <= 0 && lane.dispatchedAt) {
+        // 宽限期过了：清掉这个标记，之后回到「以服务端为准」
+        lane.dispatchedAt = 0;
+      }
       // 流还连着但服务端说没在跑：多半是服务重启/被杀之后留下的死连接，
       // 连拍几拍都对不上就把这条流丢掉，不然界面会一直挂着「运行中」。
       if (lane.ctrl) {
         if (running) {
+          lane.stale = 0;
+        } else if (graceLeft > 0) {
           lane.stale = 0;
         } else {
           lane.stale = (lane.stale || 0) + 1;
@@ -1210,6 +1241,15 @@ async function duoPollNotes() {
             duoSetState(key);
             duoRender(key, "");
           }
+        }
+        return;
+      }
+      if (graceLeft > 0) {
+        // 宽限期内：本地认为它在跑，就别被服务端的旧状态拉回「空闲」
+        if (!lane.running) {
+          lane.running = true;
+          duoSetState(key);
+          duoRender(key, "");
         }
         return;
       }

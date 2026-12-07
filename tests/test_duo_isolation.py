@@ -244,8 +244,14 @@ check("别的组的状态每几秒跟服务端对账", "duoRefreshRailStatus" in
 check("对账只改状态不重建左轨", "async function duoRefreshRailStatus(" in js
       and "row.classList.toggle(\"run\", running);" in js)
 check("服务端说没在跑就摘掉死连接", "lane.stale >= 3" in js and "lane.ctrl.abort();" in js)
-check("在跑但没状态时兜底写「思考中」", 'if (lane.running && !lane.waiting) return "思考中…";' in js)
+check("在跑但没状态时兜底写「思考中」", 'lane.running && !lane.waiting) return "思考中…";' in js)
 check("等用户确认时不算思考", "lane.waiting = true;" in js and "lane.waiting = false;" in js)
+# 没挂流的栏（浏览器同站只给 6 条连接）收不到事件，typing 会停在旧文案上，
+# 那句旧话会把「思考中…」挡掉——界面看着像卡住
+check("陈旧的 typing 文案会让位给「思考中」", "DUO_TYPING_STALE_MS" in js and "stale" in js)
+check("下发后有宽限期，不被旧状态掐掉", "DUO_RUN_GRACE_MS" in js and "dispatchedAt" in js)
+check("宽限期内以本地为准", "graceLeft > 0" in js)
+check("停止时清掉宽限标记", js.count("lane.dispatchedAt = 0;") >= 2)
 
 print()
 bad = [name for name, ok, _ in RESULTS if not ok]

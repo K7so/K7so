@@ -570,6 +570,12 @@ _HOST_GAP: dict[str, float] = {}
 _HOST_LAST: dict[str, float] = {}
 _HOST_WAF_AT: dict[str, float] = {}
 _BLOCKED_REPEATS: dict[str, tuple[float, int]] = {}
+# 同一主机连续被 WAF 拦的次数：用来阶梯退避，拦得越多间隔拉得越长
+_HOST_STRIKES: dict[str, int] = {}
+# 同一主机的限速状态跨线程共享（两个模型并行跑、各自发线程）。
+# 没有这把锁时，两边同时读到同一个 _HOST_LAST，间隔被算成 0，
+# 于是同一秒里对同一主机打出好几个请求——WAF 看到的就是「扫描器」。
+_PACE_LOCK = threading.Lock()
 
 WAF_HEADER_HINTS = (
     "cf-ray", "cf-cache-status", "x-sucuri", "x-waf", "x-ccdn",
@@ -601,19 +607,24 @@ def _host_key(url: str) -> str:
 
 
 def _pace(key: str) -> int:
-    """按主机限速；被 WAF 拦过的主机自动用更长的间隔，十分钟后自动恢复。返回当前间隔毫秒。"""
-    gap = max(request_gap(), _HOST_GAP.get(key, 0.0))
-    now = time.time()
-    last_waf = _HOST_WAF_AT.get(key)
-    if last_waf and now - last_waf > 600:
-        _HOST_GAP.pop(key, None)
-        _HOST_WAF_AT.pop(key, None)
-        gap = request_gap()
-    wait = gap - (now - _HOST_LAST.get(key, 0.0))
-    if wait > 0:
-        time.sleep(min(wait, GAP_MAX))
-    _HOST_LAST[key] = time.time()
-    return int(gap * 1000)
+    """按主机限速；被 WAF 拦过的主机自动用更长的间隔，十分钟后自动恢复。返回当前间隔毫秒。
+
+    锁覆盖「算间隔 → 睡 → 记时间」整段：两栏两个模型同时发请求时，
+    不加锁会出现两边的 sleep 都算出「不用等」，同一秒打出好几个包。
+    """
+    with _PACE_LOCK:
+        gap = max(request_gap(), _HOST_GAP.get(key, 0.0))
+        now = time.time()
+        last_waf = _HOST_WAF_AT.get(key)
+        if last_waf and now - last_waf > 600:
+            _HOST_GAP.pop(key, None)
+            _HOST_WAF_AT.pop(key, None)
+            gap = request_gap()
+        wait = gap - (now - _HOST_LAST.get(key, 0.0))
+        if wait > 0:
+            time.sleep(min(wait, GAP_MAX))
+        _HOST_LAST[key] = time.time()
+        return int(gap * 1000)
 
 
 def waf_signal(status: int, headers: dict[str, str], body_text: str) -> str:
@@ -635,9 +646,57 @@ def waf_signal(status: int, headers: dict[str, str], body_text: str) -> str:
 
 def _slow_down(key: str, factor: float) -> int:
     """被拦之后把该主机的请求间隔放大，返回新的间隔毫秒。"""
-    gap = max(request_gap(), _HOST_GAP.get(key, 0.0)) * factor
-    _HOST_GAP[key] = min(max(gap, 0.8), GAP_MAX)
-    return int(_HOST_GAP[key] * 1000)
+    with _PACE_LOCK:
+        gap = max(request_gap(), _HOST_GAP.get(key, 0.0)) * factor
+        _HOST_GAP[key] = min(max(gap, 0.8), GAP_MAX)
+        return int(_HOST_GAP[key] * 1000)
+
+
+# 请求本身长得像攻击包时，先自己把节奏降下来，再发出去。
+# WAF 对「同一个 IP 短时间内密集出现攻击特征」几乎都会直接升级封禁，
+# 而这类请求就算没被拦，也说明我们在用最笨的方式打同一个入口。
+AGGRESSIVE_PATTERNS = (
+    (r"(?i)union\s+(all\s+)?select", "UNION SELECT"),
+    (r"(?i)\b(select|insert|update|delete)\b.{0,40}\bfrom\b", "SQL 关键字组合"),
+    (r"(?i)'\s*or\s*'?1'?\s*=\s*'?1", "永真条件"),
+    (r"(?i)'\s*or\s*1\s*=\s*1", "永真条件"),
+    (r"(?i)\bor\b\s+1\s*=\s*1", "永真条件"),
+    (r"(?i)<\s*script", "script 标签"),
+    (r"(?i)javascript\s*:", "javascript 协议"),
+    (r"(?i)\.\./\.\./", "目录穿越"),
+    (r"(?i)(%2e%2e%2f|%252e%252e)", "编码后的目录穿越"),
+    (r"(?i)/etc/passwd", "敏感文件"),
+    (r"(?i)cmd=|/bin/sh|/bin/bash", "命令执行"),
+    (r"(?i)sleep\s*\(\s*\d+\s*\)|benchmark\s*\(", "时间盲注"),
+    (r"(?i)waitfor\s+delay", "时间盲注"),
+    (r"(?i)<\s*img[^>]+onerror\s*=", "事件型 XSS"),
+)
+# 带这些特征的请求，间隔至少是这个倍数
+AGGRESSIVE_FACTOR = 3.0
+
+
+def aggressive_marker(url: str = "", body: str = "") -> str:
+    """这个请求是不是一眼就看出是攻击包？返回命中的特征名，正常请求返回空串。"""
+    text = f"{url}\n{body}"
+    for pattern, label in AGGRESSIVE_PATTERNS:
+        if re.search(pattern, text):
+            return label
+    return ""
+
+
+def _paced_interval(key: str, url: str = "", body: str = "") -> tuple[int, str]:
+    """算出这次请求该用的间隔：被 WAF 拦过的主机更慢，攻击特征请求再更慢。"""
+    marker = aggressive_marker(url, body)
+    if marker:
+        base = max(request_gap(), _HOST_GAP.get(key, 0.0))
+        gap = min(base * AGGRESSIVE_FACTOR, GAP_MAX)
+        now = time.time()
+        wait = gap - (now - _HOST_LAST.get(key, 0.0))
+        if wait > 0:
+            time.sleep(min(wait, GAP_MAX))
+        _HOST_LAST[key] = time.time()
+        return int(gap * 1000), marker
+    return _pace(key), ""
 
 
 def scrub_headers(headers: dict[str, str]) -> tuple[dict[str, str], list[str]]:
@@ -784,7 +843,7 @@ def http_request(
                 "仍被拦就把这一项记 blocked，写清「被 WAF 拦截」，这已经算有结论。"
             ),
         }
-    paced_ms = _pace(host_key)
+    paced_ms, aggressive = _paced_interval(host_key, url, body)
 
     send_headers = dict(BASELINE_HEADERS)
     send_headers["User-Agent"] = _user_agent()
@@ -838,24 +897,44 @@ def http_request(
     }
     if paced_ms:
         result["paced_ms"] = paced_ms
+    if aggressive:
+        # 这一包一眼就是攻击特征：平台已经替它降速，并在回执里说清
+        result["aggressive_payload"] = aggressive
+        result["hint"] = (
+            f"这个请求带着明显的攻击特征（{aggressive}），平台已自动把对该主机的间隔"
+            f"放大到 {paced_ms / 1000:.1f} 秒。同一个结论换等价写法去验，"
+            "不要把同一特征反复变体重发——那只会更快触发拦截。"
+        )
     waf_reason = waf_signal(response.status_code, response_headers, body_text)
     if waf_reason:
-        slow_ms = _slow_down(host_key, 2.0)
+        # 连续被拦就阶梯退避：第一次 2 倍、第二次 4 倍、第三次 8 倍……
+        # 固定翻倍在「连续撞墙」时恢复得太快，等于还在按扫描器的节奏打。
+        with _PACE_LOCK:
+            strikes = int(_HOST_STRIKES.get(host_key, 0)) + 1
+            _HOST_STRIKES[host_key] = strikes
+        slow_ms = _slow_down(host_key, min(2.0 ** strikes, 8.0))
         _HOST_WAF_AT[host_key] = time.time()
         _BLOCKED_REPEATS[fingerprint] = (time.time(), response.status_code)
         result["waf_suspected"] = True
         result["waf_reason"] = waf_reason
+        result["waf_strikes"] = strikes
         result["slow_down_ms"] = slow_ms
         result["retry_hint"] = (
             f"这次是 {waf_reason}，不是应用层说「没有这个功能」。平台已把对该主机的请求间隔"
-            f"放到 {slow_ms / 1000:.1f} 秒。别原样重发，也别再堆编码变体（双重 URL / Unicode / Base64 "
-            "这类只会让 WAF 更快升级封禁）：先用一个普通 GET 确认入口现在是否可达，"
-            "再换一个真正不同的验证思路；连续两次被拦就把这项记 blocked，写清「被 WAF 拦截」，"
-            "这算有结论，不算没测。"
+            f"放到 {slow_ms / 1000:.1f} 秒（连续第 {strikes} 次被拦）。别原样重发，"
+            "也别再堆编码变体（双重 URL / Unicode / Base64 这类只会让 WAF 更快升级封禁）："
+            "先用一个普通 GET 确认入口现在是否可达，再换一个真正不同的验证思路；"
+            "连续两次被拦就把这项记 blocked，写清「被 WAF 拦截」，这算有结论，不算没测。"
         )
     elif response.status_code in (401, 403):
         # 未必是 WAF，但连着来同样别再往上压频率
         result["slow_down_ms"] = _slow_down(host_key, 1.5)
+    else:
+        # 这一次正常放行：连续被拦的计数清掉，间隔慢慢回到基准值
+        with _PACE_LOCK:
+            if _HOST_STRIKES.pop(host_key, None) is not None:
+                _HOST_GAP.pop(host_key, None)
+                _HOST_WAF_AT.pop(host_key, None)
     if scrubbed:
         result["headers_cleaned"] = scrubbed
         result["hint"] = (
