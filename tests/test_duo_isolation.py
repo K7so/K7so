@@ -153,6 +153,7 @@ check("改名后会话标题跟着变", "打点手" in str(title), str(title))
 
 js = (ROOT / "mono/static/duo.js").read_text(encoding="utf-8")
 css = (ROOT / "mono/static/style.css").read_text(encoding="utf-8")
+html = (ROOT / "mono/static/index.html").read_text(encoding="utf-8")
 api_src = (ROOT / "mono/api/chat.py").read_text(encoding="utf-8")
 
 check("有按组取 tab 的辅助函数", "function duoTabEl(" in js and "Number(tab.dataset.pair || 0) === want" in js)
@@ -219,6 +220,9 @@ check("共享目录文件清单已删干净", "duoRenderFiles" not in js and "du
 
 # 组内每个模型都能改 / 停 / 删
 check("左轨不再挂重复入口，操作只在齿轮里", "data-lane-more" not in js and "function duoLaneMenu(" in js)
+check("模型设置弹窗有入口，不是一段没人调用的死代码",
+      'id="duo-a-more"' in html and 'id="duo-b-more"' in html
+      and "duo-${key}-more" in js and "duoLaneMenu(" in js)
 check("模型设置弹窗能改名", 'id="duo-menu-label"' in js and "label: name" in js)
 check("模型设置弹窗能换模型", 'id="duo-menu-model"' in js and "provider: q(\"duo-menu-model\").value" in js)
 check("模型设置弹窗能换组", 'id="duo-menu-group"' in js and "group: String(q(\"duo-menu-group\")" in js)

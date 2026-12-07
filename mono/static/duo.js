@@ -1571,6 +1571,14 @@ function duoBindLane(key) {
   click(`duo-${key}-clear`, () => duoClearLane(key).catch((error) => toast(error.message, "error")));
   click(`duo-${key}-leave`, () => duoLeaveLane(key).catch((error) => toast(error.message, "error")));
   click(`duo-${key}-name`, () => duoRenameLane(key).catch((error) => toast(error.message, "error")));
+  // 「完整设置…」：一个弹窗里把这一栏的事一次改完（换模型 / 改名 / 换组 / 选记忆），
+  // 还能停这一栏或删掉它。齿轮下拉里那几项是快捷入口，这里是完整的一页。
+  click(`duo-${key}-more`, () => {
+    const pair = DUO.pair;
+    if (!pair) { toast("先建一组，再改这一栏的设置", "error"); return; }
+    duoToggleMenu(key, false);
+    duoLaneMenu(DUO.group || "P", pair.id, key).catch((error) => toast(error.message, "error"));
+  }, true);
 
   const toggle = document.getElementById(`duo-${key}-on`);
   if (toggle && !toggle.dataset.bound) {

@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.30"
-EXPECTED_BUILD = "93f29109cb"
+EXPECTED_VERSION = "3.7.31"
+EXPECTED_BUILD = "f8c6972f54"
 
 MARKS = [
     ("重大发现卡的级别模板", "mono/static/app.js", "const FINDING_CARD_SUB = {"),
@@ -36,6 +36,8 @@ MARKS = [
     ("没勾的能力不测", "mono/engine/capabilities.py", "明确关掉"),
     ("轮询不掐断正在跑的流", "mono/static/duo.js", "key === DUO.tab && !lane.ctrl) duoAttach(key)"),
     ("预算取值有兜底", "mono/api/chat.py", "def _budget_of("),
+    ("模型设置弹窗有入口", "mono/static/duo.js", "duo-${key}-more"),
+    ("完整设置按钮在页面上", "mono/static/index.html", 'id="duo-a-more"'),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
@@ -91,7 +93,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.30，轮询不再掐断正在跑的流 + 状态接口兜底）" if verdict
+    print("结论：这份源码是新的（v3.7.31，轮询不再掐断正在跑的流 + 状态接口兜底 + 模型设置弹窗有入口）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 

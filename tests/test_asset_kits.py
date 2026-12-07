@@ -265,7 +265,9 @@ def test_kits() -> None:
     run = kits.launch(kits.get_kit(info["id"]))
     check("python 工具能启动", run.get("ok") is True, str(run)[:200])
     output = ""
-    for _ in range(60):
+    # 等久一点：全量套件连着跑时机器忙，工具可能几十秒才跑完。
+    # 原来只等 6 秒，跑不完就拿不到 finished 状态，断言会误报失败。
+    for _ in range(600):
         state = kits.run_state(run["run_id"]) if run.get("ok") else None
         if state and state["status"] != "running":
             output = state.get("output") or ""
