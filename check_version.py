@@ -20,7 +20,7 @@ STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
 EXPECTED_VERSION = "3.7.28"
-EXPECTED_BUILD = "BUILD_PLACEHOLDER"
+EXPECTED_BUILD = "9dfe8f6598"
 
 MARKS = [
     ("重大发现卡的级别模板", "mono/static/app.js", "const FINDING_CARD_SUB = {"),
