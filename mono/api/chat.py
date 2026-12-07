@@ -293,6 +293,20 @@ def _session(session_id: int, username: str):
     return row
 
 
+def _budget_of(pair: dict) -> int:
+    """取协同预算：这一列是整数（-1 表示不限）。
+
+    直接 int() 的话，库里存进一个非数字（比如老版本留下的 JSON 串），
+    这个接口就会 500，而它只是两栏页轮询用的状态接口——
+    一挂掉，前端的轮询直接断，界面看着就是「一直在跳但没动静」。
+    这里兜住：读不出数就当成不限，不让一个脏数据把整条链路拖垮。
+    """
+    try:
+        return int(pair.get("peer_budget") or 0)
+    except (TypeError, ValueError):
+        return -1
+
+
 @router.get("/status")
 async def chat_status():
     providers = ready_providers()
@@ -1412,7 +1426,7 @@ async def get_pair_detail(pair_id: int, user=Depends(get_current_user)):
             "b": _model_label(pairs.lane_model(pair, "b")),
         },
         "notes": pairs.notes(int(pair["id"]), 0, 500),
-        "budget": int(pair.get("peer_budget") or 0),
+        "budget": _budget_of(pair),
         "memory": {
             "a": int(pair.get("memory_a") or 0),
             "b": int(pair.get("memory_b") or 0),
@@ -1719,7 +1733,7 @@ async def pair_notes(pair_id: int, after: int = 0, user=Depends(get_current_user
     return {
         "notes": items,
         "last": int(items[-1]["id"]) if items else int(after),
-        "budget": int(pair.get("peer_budget") or 0),
+        "budget": _budget_of(pair),
         # 每一栏各自在测哪个域名：只有自己栏的，不串组
         "domains": {
             slot: current_domain(int(session_id))

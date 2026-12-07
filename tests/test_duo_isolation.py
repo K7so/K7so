@@ -153,6 +153,7 @@ check("改名后会话标题跟着变", "打点手" in str(title), str(title))
 
 js = (ROOT / "mono/static/duo.js").read_text(encoding="utf-8")
 css = (ROOT / "mono/static/style.css").read_text(encoding="utf-8")
+api_src = (ROOT / "mono/api/chat.py").read_text(encoding="utf-8")
 
 check("有按组取 tab 的辅助函数", "function duoTabEl(" in js and "Number(tab.dataset.pair || 0) === want" in js)
 check("栏头状态不再用全局 querySelector", 'document.querySelector(`[data-lane-tab="${key}"]`)' not in js)
@@ -259,6 +260,20 @@ check("陈旧的 typing 文案会让位给「思考中」", "DUO_TYPING_STALE_MS
 check("下发后有宽限期，不被旧状态掐掉", "DUO_RUN_GRACE_MS" in js and "dispatchedAt" in js)
 check("宽限期内以本地为准", "graceLeft > 0" in js)
 check("停止时清掉宽限标记", js.count("lane.dispatchedAt = 0;") >= 2)
+
+# ---------------- 五、状态接口不能被脏数据带崩 ----------------
+# notes / pair 详情是两栏页每 1.5 秒轮询一次的状态接口。
+# peer_budget 是整数列，万一库里存进一个非数字，直接 int() 会 500，
+# 轮询一断，前端就再也拿不到状态——界面看着像「一直在跳但没动静」。
+check("预算取值有兜底函数", "def _budget_of(" in api_src)
+check("脏预算不再直接 int()", api_src.count('"budget": int(pair.get("peer_budget") or 0)') == 0
+      and api_src.count('"budget": _budget_of(pair)') == 2)
+
+_dirty = chat_api._budget_of({"peer_budget": '{"a":0}'})
+check("脏预算降级成不限而不是崩", _dirty == -1, f"实际 {_dirty}")
+check("正常预算照常读出", chat_api._budget_of({"peer_budget": -1}) == -1
+      and chat_api._budget_of({"peer_budget": 5}) == 5
+      and chat_api._budget_of({}) == 0)
 
 print()
 bad = [name for name, ok, _ in RESULTS if not ok]
