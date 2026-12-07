@@ -1259,8 +1259,11 @@ async function duoPollNotes() {
         duoSetState(key);
         duoRender(key, "");
       }
-      // 只给正在看的这一栏挂流：别组的栏挂流只会白占连接，切过去时再挂也一样
-      if (running && key === DUO.tab) duoAttach(key).catch(() => {});
+      // 只给正在看的这一栏挂流：别组的栏挂流只会白占连接，切过去时再挂也一样。
+      // 关键是要判断「当前有没有流」——duoAttach 开头会把旧流 abort 掉重开，
+      // 这里若无条件调用，轮询每 1.5 秒就会掐断一次正在跑的流：
+      // 表现就是界面一直在跳、连接不断重连，而后台其实一件活都没干。
+      if (running && key === DUO.tab && !lane.ctrl) duoAttach(key).catch(() => {});
     });
     // 别的组的状态在左轨上只是「打开时拍的一张照」，它们跑完不会自己变回来；
     // 每几秒跟服务端对一次账，P 组的「运行中」才不会一直挂到天荒地老

@@ -6,7 +6,7 @@
 1) 读出 mono/config.py 里的 APP_VERSION；
 2) 按 mono/main.py 同样的算法（四个静态文件内容 md5 取前 10 位）现算构建号；
 3) 检查关键标记是否都在、旧版残留是否已清掉；
-4) 给出结论：这份源码是不是 v3.7.27。
+4) 给出结论：这份源码是不是 v3.7.29。
 """
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.28"
-EXPECTED_BUILD = "9dfe8f6598"
+EXPECTED_VERSION = "3.7.29"
+EXPECTED_BUILD = "93f29109cb"
 
 MARKS = [
     ("重大发现卡的级别模板", "mono/static/app.js", "const FINDING_CARD_SUB = {"),
@@ -34,11 +34,13 @@ MARKS = [
     ("思考中文案过期回落", "mono/static/duo.js", "DUO_TYPING_STALE_MS"),
     ("下发后的宽限期", "mono/static/duo.js", "DUO_RUN_GRACE_MS"),
     ("没勾的能力不测", "mono/engine/capabilities.py", "明确关掉"),
+    ("轮询不掐断正在跑的流", "mono/static/duo.js", "key === DUO.tab && !lane.ctrl) duoAttach(key)"),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
     ("旧的漏洞卡样式块", "mono/static/style.css", ".chat-finding.hit-critical"),
     ("旧的单模型空态文案", "mono/static/duo.js", "不会产生对话"),
+    ("旧的轮询无条件挂流", "mono/static/duo.js", "if (running && key === DUO.tab) duoAttach(key)"),
 ]
 
 
@@ -88,7 +90,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.28，含 WAF 阶梯退避与「思考中」兜底）" if verdict
+    print("结论：这份源码是新的（v3.7.29，轮询不再掐断正在跑的流）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 

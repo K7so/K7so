@@ -230,13 +230,20 @@ check("删除后镜头留在原组或退到有模型的组", "async function duo
 # 否则用一阵子之后切组、下发全卡在连接队列里（「十分钟后 L 组打不开也发不出」）
 check("换组时把旧事件流摘掉，不留后台流", "old.background = false" in js
       and "old.background = true" not in js)
-check("同一时刻只给正在看的那一栏挂流", "if (running && key === DUO.tab) duoAttach(key)" in js
+check("同一时刻只给正在看的那一栏挂流",
+      "key === DUO.tab && !lane.ctrl) duoAttach(key)" in js
+      and "if (running && key === DUO.tab) duoAttach(key)" not in js
       and js.count("duoAttach(") <= 6)
 check("切栏先断开上一条流", "if (k === want || !lane || !lane.ctrl) return;" in js)
 check("切回在跑的栏先补历史再挂流", "duoReload(want, true)" in js and "if (lane.running && !lane.ctrl)" in js)
 check("轮询不叠拍", "if (DUO.polling) return;" in js and "finally { DUO.polling = false; }" in js)
 check("轮询与开组有超时，堵住时能自己退出来", "timeout: 8000" in js and "timeout: 12000" in js)
 check("全组下发也只给当前栏挂流", "if (key === DUO.tab) duoAttach(key)" in js)
+# 轮询每 1.5 秒跑一次。duoAttach 开头会把旧流 abort 掉重开，
+# 轮询里若无条件调用它，就会每 1.5 秒掐断一次正在跑的流——
+# 表现是界面一直在跳、连接不停重连，而后台一件活都没干。
+check("轮询不会掐断正在跑的流",
+      "key === DUO.tab && !lane.ctrl) duoAttach(key)" in js)
 check("先断旧流再请求新组", js.find("Object.values(DUO.lanes || {})") < js.find("await api(`/api/chat/pairs/${pairId}`"))
 
 # 状态不能骗人：跑完 / 服务重启后要自己落回「空闲」，在跑的时候不能一片安静
