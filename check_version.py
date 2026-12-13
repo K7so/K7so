@@ -6,7 +6,7 @@
 1) 读出 mono/config.py 里的 APP_VERSION；
 2) 按 mono/main.py 同样的算法（四个静态文件内容 md5 取前 10 位）现算构建号；
 3) 检查关键标记是否都在、旧版残留是否已清掉；
-4) 给出结论：这份源码是不是 v3.7.30。
+4) 给出结论：这份源码是不是 v3.7.33。
 """
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.31"
-EXPECTED_BUILD = "f8c6972f54"
+EXPECTED_VERSION = "3.7.33"
+EXPECTED_BUILD = "2661f16cbf"
 
 MARKS = [
     ("重大发现卡的级别模板", "mono/static/app.js", "const FINDING_CARD_SUB = {"),
@@ -38,12 +38,31 @@ MARKS = [
     ("预算取值有兜底", "mono/api/chat.py", "def _budget_of("),
     ("模型设置弹窗有入口", "mono/static/duo.js", "duo-${key}-more"),
     ("完整设置按钮在页面上", "mono/static/index.html", 'id="duo-a-more"'),
+    ("命令出口也限速", "mono/engine/shell.py", "def _pace_command_targets("),
+    ("命令里的目标主机提取", "mono/engine/shell.py", "def _script_host_keys("),
+    ("命令输出里的 WAF 拦截识别", "mono/engine/shell.py", "def _script_waf_hit("),
+    ("命令重复拦截", "mono/engine/shell.py", "def _command_blocked_repeat("),
+    ("编码载荷也认攻击特征", "mono/engine/shell.py", "def _percent_decode("),
+    ("不主动触发 WAF", "mono/engine/agent.py", "不主动触发目标的防护机制"),
+    ("只做存在性检测", "mono/engine/agent.py", "验证用最小无害载荷"),
+    ("两栏逐条消息指纹", "mono/static/duo.js", "function duoMessageSigs("),
+    ("两栏指纹差异比对", "mono/static/duo.js", "function duoDiffSigs("),
+    ("两栏那行字单独更新", "mono/static/duo.js", "function duoRefreshTyping("),
+    ("单栏逐条消息指纹", "mono/static/app.js", "function chatMessageSigs("),
+    ("单栏指纹差异比对", "mono/static/app.js", "function chatDiffSigs("),
+    ("单栏那行字单独更新", "mono/static/app.js", "function chatRefreshTyping()"),
+    ("那行字基文案单独包一层", "mono/static/app.js", 'class="typing-base"'),
+    ("流式增量会报告成败", "mono/static/duo.js", "if (!bubble) return false;"),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
     ("旧的漏洞卡样式块", "mono/static/style.css", ".chat-finding.hit-critical"),
     ("旧的单模型空态文案", "mono/static/duo.js", "不会产生对话"),
     ("旧的轮询无条件挂流", "mono/static/duo.js", "if (running && key === DUO.tab) duoAttach(key)"),
+    ("旧的整串指纹（含那行字）", "mono/static/duo.js", "function duoContentSig("),
+    ("旧的整串指纹（含那行字）", "mono/static/app.js", "function chatContentSig("),
+    ("旧的指纹槽", "mono/static/duo.js", "lane.sig"),
+    ("旧的指纹槽", "mono/static/app.js", "state.chatSig"),
 ]
 
 
@@ -93,7 +112,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.31，轮询不再掐断正在跑的流 + 状态接口兜底 + 模型设置弹窗有入口）" if verdict
+    print("结论：这份源码是新的（v3.7.33，界面不再每秒重建消息区，内容没变就不碰 DOM）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 

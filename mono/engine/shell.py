@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -22,9 +23,37 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from ..config import DEFAULT_USER_AGENT, clean_user_agent, env, has_platform_trace
+
+# ---------------- 限速留痕 ----------------
+# 限速在后台悄悄生效，用户看到的只是「变慢了」。没有留痕的话，
+# 用户只知道平台慢，不知道是限速在起作用，也没法判断该不该等。
+# 这里把每次限速的决定记成一行 JSONL，毫秒级时间戳，便于回看与排障。
+PACE_LOG = env("PACE_LOG_PATH", "").strip()
+_PACE_LOG_LOCK = threading.Lock()
+
+
+def _pace_log(event: str, key: str, gap_ms: int, waited_ms: int = 0, extra: str = "") -> None:
+    """记一行限速日志；写失败不影响主流程（限速比留痕重要）。"""
+    if not PACE_LOG:
+        return
+    row = {
+        "ts": time.time(),
+        "event": event,
+        "host": key,
+        "gap_ms": gap_ms,
+        "waited_ms": waited_ms,
+        "extra": extra,
+    }
+    try:
+        with _PACE_LOG_LOCK:
+            with open(PACE_LOG, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
 
 MAX_OUTPUT_CHARS = int(env("CMD_OUTPUT_CHARS", "18000"))
 # 一条命令能跑多久：默认放到跟卡死阈值同一个量级（300 秒），
@@ -403,12 +432,33 @@ def run_command(command: str, cwd: Path, timeout: int = 0) -> dict[str, Any]:
         return {"ok": False, "blocked": True, "error": reason}
     limit = min(int(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT)
     limit = max(5, limit)
+    # 同一份命令刚被 WAF 拦过：原样重发只会把封禁时间续上，直接拦在本地
+    repeat = _command_blocked_repeat(command)
+    if repeat:
+        return repeat
+    # 命令里要打的主机先按同一套规则限速。
+    # 不限速的话，模型连续几条 curl 就能把同一主机打成高频——WAF 眼里就是扫描器，
+    # IP 被封之后整台机器都打不动了。
+    paced_ms = 0
+    aggressive = ""
+    host_keys: list[str] = []
+    if command_targets_http(command):
+        paced_ms, aggressive = _pace_command_targets(command)
+        host_keys = _script_host_keys(command)
     argv = _direct_argv(command) or [*shell_prefix(), command]
     result = _execute(argv, cwd, limit)
     if not result.get("ok"):
         return result
     stdout, cut_out = _clip(result["stdout"])
     stderr, cut_err = _clip(result["stderr"])
+    # 输出里是 WAF 拦截页：同样计入该主机的连续被拦次数，阶梯退避
+    waf_reason = _script_waf_hit(result["stdout"], result["stderr"])
+    slow_ms = 0
+    if waf_reason and host_keys:
+        slow_ms = _note_command_waf(host_keys[0], waf_reason)
+        _BLOCKED_REPEATS[_command_fingerprint(command)] = (time.time(), 403)
+    elif host_keys:
+        _clear_command_waf(host_keys[0])
     payload: dict[str, Any] = {
         "ok": result["code"] == 0,
         "command": command,
@@ -419,6 +469,21 @@ def run_command(command: str, cwd: Path, timeout: int = 0) -> dict[str, Any]:
         "stderr": stderr,
         "truncated": cut_out or cut_err,
     }
+    if paced_ms:
+        payload["paced_ms"] = paced_ms
+    if aggressive:
+        payload["aggressive_payload"] = aggressive
+    if waf_reason:
+        payload["waf_suspected"] = True
+        payload["waf_reason"] = waf_reason
+        if slow_ms:
+            payload["slow_down_ms"] = slow_ms
+        payload["retry_hint"] = (
+            f"{waf_reason}。平台已把对该主机的请求间隔放大到 {slow_ms / 1000:.1f} 秒。"
+            "别再原样重发，也别用编码变体重放——双重 URL / Unicode / Base64 这类只会让 WAF 更快封 IP："
+            "先用普通 GET 确认入口现在是否可达，再换一个真正不同的验证思路；"
+            "连续两次被拦就把这项记 blocked，写清「被 WAF 拦截」，这算有结论。"
+        )
     if result["timed_out"]:
         payload["ok"] = False
         payload["timed_out"] = True
@@ -464,6 +529,17 @@ def run_script(code: str, cwd: Path, timeout: int = 0, interpreter: str = "") ->
     if reason:
         return {"ok": False, "blocked": True, "error": reason}
     limit = max(5, min(int(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
+    # 同一份脚本刚被 WAF 拦过：原样重发只会续上封禁
+    repeat = _command_blocked_repeat(code, code)
+    if repeat:
+        return repeat
+    # 脚本里要打的主机同样按主机限速（run_python 也是一个绕开 http_request 的口子）
+    paced_ms = 0
+    aggressive = ""
+    host_keys: list[str] = []
+    if command_targets_http(code):
+        paced_ms, aggressive = _pace_command_targets(code)
+        host_keys = _script_host_keys(code)
     tmp_dir = cwd / ".mono_tmp"
     try:
         tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -486,6 +562,14 @@ def run_script(code: str, cwd: Path, timeout: int = 0, interpreter: str = "") ->
         return result
     stdout, cut_out = _clip(result["stdout"])
     stderr, cut_err = _clip(result["stderr"])
+    # 输出里是 WAF 拦截页：同样计入该主机的连续被拦次数，阶梯退避
+    waf_reason = _script_waf_hit(result["stdout"], result["stderr"])
+    slow_ms = 0
+    if waf_reason and host_keys:
+        slow_ms = _note_command_waf(host_keys[0], waf_reason)
+        _BLOCKED_REPEATS[_command_fingerprint(code, code)] = (time.time(), 403)
+    elif host_keys:
+        _clear_command_waf(host_keys[0])
     payload: dict[str, Any] = {
         "ok": result["code"] == 0,
         "exit_code": result["code"],
@@ -494,6 +578,21 @@ def run_script(code: str, cwd: Path, timeout: int = 0, interpreter: str = "") ->
         "stderr": stderr,
         "truncated": cut_out or cut_err,
     }
+    if paced_ms:
+        payload["paced_ms"] = paced_ms
+    if aggressive:
+        payload["aggressive_payload"] = aggressive
+    if waf_reason:
+        payload["waf_suspected"] = True
+        payload["waf_reason"] = waf_reason
+        if slow_ms:
+            payload["slow_down_ms"] = slow_ms
+        payload["retry_hint"] = (
+            f"{waf_reason}。平台已把对该主机的请求间隔放大到 {slow_ms / 1000:.1f} 秒。"
+            "别再原样重发，也别用编码变体重放——双重 URL / Unicode / Base64 这类只会让 WAF 更快封 IP："
+            "先用普通 GET 确认入口现在是否可达，再换一个真正不同的验证思路；"
+            "连续两次被拦就把这项记 blocked，写清「被 WAF 拦截」，这算有结论。"
+        )
     if result["timed_out"]:
         payload["ok"] = False
         payload["timed_out"] = True
@@ -620,10 +719,14 @@ def _pace(key: str) -> int:
             _HOST_GAP.pop(key, None)
             _HOST_WAF_AT.pop(key, None)
             gap = request_gap()
+        waited = 0.0
         wait = gap - (now - _HOST_LAST.get(key, 0.0))
         if wait > 0:
-            time.sleep(min(wait, GAP_MAX))
+            waited = min(wait, GAP_MAX)
+            time.sleep(waited)
         _HOST_LAST[key] = time.time()
+        if waited > 0:
+            _pace_log("paced", key, int(gap * 1000), int(waited * 1000))
         return int(gap * 1000)
 
 
@@ -675,11 +778,31 @@ AGGRESSIVE_PATTERNS = (
 AGGRESSIVE_FACTOR = 3.0
 
 
+def _percent_decode(text: str) -> str:
+    """把 %XX 解开（最多解两轮，够应付 %2520 这类双层编码）。
+
+    只用来做特征识别，不改真正发出去的请求。
+    """
+    value = str(text or "")
+    for _ in range(2):
+        try:
+            decoded = unquote(value, errors="replace")
+        except Exception:
+            return value
+        if decoded == value:
+            break
+        value = decoded
+    return value
+
+
 def aggressive_marker(url: str = "", body: str = "") -> str:
     """这个请求是不是一眼就看出是攻击包？返回命中的特征名，正常请求返回空串。"""
     text = f"{url}\n{body}"
+    # 编码过的载荷也要认：%20union%20select、%3cscript%3e 这类是绕过特征识别的标准手法，
+    # 只看原文的话，攻击者改个编码就能把平台的降速提示绕过去。
+    decoded = _percent_decode(text)
     for pattern, label in AGGRESSIVE_PATTERNS:
-        if re.search(pattern, text):
+        if re.search(pattern, text) or (decoded != text and re.search(pattern, decoded)):
             return label
     return ""
 
@@ -687,7 +810,11 @@ def aggressive_marker(url: str = "", body: str = "") -> str:
 def _paced_interval(key: str, url: str = "", body: str = "") -> tuple[int, str]:
     """算出这次请求该用的间隔：被 WAF 拦过的主机更慢，攻击特征请求再更慢。"""
     marker = aggressive_marker(url, body)
-    if marker:
+    if not marker:
+        return _pace(key), ""
+    # 攻击特征分支也要持锁：两栏两个模型同时发，
+    # 不加锁时两边都算出「已经过了间隔」，同一秒打出两个包——WAF 看到的就是扫描器。
+    with _PACE_LOCK:
         base = max(request_gap(), _HOST_GAP.get(key, 0.0))
         gap = min(base * AGGRESSIVE_FACTOR, GAP_MAX)
         now = time.time()
@@ -696,7 +823,162 @@ def _paced_interval(key: str, url: str = "", body: str = "") -> tuple[int, str]:
             time.sleep(min(wait, GAP_MAX))
         _HOST_LAST[key] = time.time()
         return int(gap * 1000), marker
-    return _pace(key), ""
+
+
+# ---------------- 命令/脚本里发 HTTP 的出口也要限速 ----------------
+# 只在 http_request 里限速是不够的：模型完全可以写
+#   run_shell: curl -s https://target/a
+#   run_shell: curl -s https://target/b
+# 来绕开节奏——提示词说了别这么干，但那是「建议」，不是「约束」。
+# 一旦模型这么干，WAF 看到的就是一台毫无节奏的扫描器，IP 很快就被封。
+# 所以这里在命令/脚本执行前，把里面要访问的主机按同一套规则限速；
+# 执行后如果输出是 WAF 拦截页，同样计入该主机的连续被拦次数并阶梯退避。
+_COMMAND_HTTP_HINT = (
+    "curl", "wget", "requests.", "httpx.", "urllib", "http://", "https://",
+)
+
+
+def command_targets_http(command: str) -> bool:
+    """这条命令 / 脚本里有没有发 HTTP 请求（只是判断，不解析目标）。"""
+    blob = str(command or "").lower()
+    return any(word in blob for word in _COMMAND_HTTP_HINT)
+
+
+def _script_host_keys(command: str) -> list[str]:
+    """从命令 / 脚本里取出要访问的主机（去重，保持出现顺序）。"""
+    keys: list[str] = []
+    for url in urls_in_text(command):
+        key = _host_key(url)
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _command_payloads(command: str) -> tuple[list[str], str]:
+    """从命令里拆出「真正会发到服务器上的东西」：请求地址 + 请求体。
+
+    只看 URL 和 `-d` / `--data` 后面引号里的内容。
+    整条命令都当载荷去匹配攻击特征会误判：
+    比如 `grep -i delete from backup.sql` 里根本没有攻击请求，
+    却会被当成 SQL 关键字组合而降速。
+    """
+    text = str(command or "")
+    urls = urls_in_text(text)
+    # 引号里整段带地址的也算：普通 URL 正则在空格处就断了，
+    # `curl "https://x/a?id=1 union select 1,2"` 会被截成 `https://x/a?id=1`，
+    # 后面的攻击特征就整个丢掉。引号里的整段才是真正发出去的地址。
+    for match in re.finditer(r"(['\"])(.*?)\1", text, re.S):
+        quoted = match.group(2)
+        if "://" in quoted and quoted not in urls:
+            urls.append(quoted)
+    body_parts: list[str] = []
+    for match in re.finditer(
+        r"(?:-d|--data(?:-binary|-raw)?)\s+(['\"])(.*?)\1", text, re.S
+    ):
+        body_parts.append(match.group(2))
+    return urls, "\n".join(body_parts)
+
+
+def _script_waf_hit(stdout: str, stderr: str) -> str:
+    """命令输出里是不是 WAF 的拦截页？认出来就返回原因，认不出返回空串。"""
+    blob = f"{stdout}\n{stderr}".lower()
+    if not blob.strip():
+        return ""
+    # 只在够长的文本里找：短输出里的偶然字样不算拦截
+    if len(blob) < 40:
+        return ""
+    for hint in WAF_BODY_HINTS:
+        if hint in blob:
+            return f"命令输出里出现拦截页特征（命中「{hint}」）"
+    # 403 / 429 不能光看数字：JSON 里出现 "code": 403 或者订单号里有 403 都很常见。
+    # 只有带上状态行的语境才算被拦。
+    for pattern, label in (
+        (r"http/[\d.]+\s+403", "HTTP 状态行是 403"),
+        (r"\b403\s+forbidden\b", "输出里写着 403 Forbidden"),
+        (r"(?:status|状态码|状态)\D{0,8}403\b", "状态码是 403"),
+        (r"http/[\d.]+\s+429", "HTTP 状态行是 429"),
+        (r"\b429\s+too\s+many\s+requests\b", "输出里写着 429 Too Many Requests"),
+        (r"(?:status|状态码|状态)\D{0,8}429\b", "状态码是 429"),
+        (r"\brate\s*limit(?:ed|ing)?\b", "输出里写着 rate limit"),
+    ):
+        if re.search(pattern, blob):
+            return f"命令输出里出现 {label}，多半是被 WAF 挡了"
+    return ""
+
+
+def _pace_command_targets(command: str) -> tuple[int, str]:
+    """命令要打的主机按同一套限速规则排队，返回（间隔毫秒，命中的攻击特征）。
+
+    一条命令里可能有多个地址（比如 curl 拼了三个 URL），逐个按主机限速；
+    同一主机在一条命令里出现多次也只算一次间隔。
+    """
+    urls, body = _command_payloads(command)
+    keys = _script_host_keys(command)
+    if not keys:
+        return 0, ""
+    # 攻击特征按「URL + 请求体」判断，不看整条命令：
+    # 否则 `grep -i delete from backup.sql` 这种根本不含攻击请求的命令会被误判降速。
+    marker = aggressive_marker(" ".join(urls), body)
+    worst_ms = 0
+    for key in keys:
+        if marker:
+            ms, _hit = _paced_interval(key, " ".join(urls), body)
+        else:
+            ms = _pace(key)
+        worst_ms = max(worst_ms, ms)
+    _pace_log("paced_command", keys[0], worst_ms, extra=f"marker={marker or '-'}")
+    return worst_ms, marker
+
+
+def _note_command_waf(key: str, reason: str) -> int:
+    """命令被 WAF 拦了：计入该主机的连续被拦次数并阶梯退避，返回新的间隔毫秒。"""
+    with _PACE_LOCK:
+        strikes = int(_HOST_STRIKES.get(key, 0)) + 1
+        _HOST_STRIKES[key] = strikes
+    slow_ms = _slow_down(key, min(2.0 ** strikes, 8.0))
+    _HOST_WAF_AT[key] = time.time()
+    _pace_log("waf_blocked", key, slow_ms, extra=f"strikes={strikes} {reason}")
+    return slow_ms
+
+
+def _clear_command_waf(key: str) -> None:
+    """这次正常放行：连续被拦的计数清掉，间隔回到基准。"""
+    with _PACE_LOCK:
+        if _HOST_STRIKES.pop(key, None) is not None:
+            _HOST_GAP.pop(key, None)
+            _HOST_WAF_AT.pop(key, None)
+
+
+def _command_fingerprint(text: str, extra: str = "") -> str:
+    """命令 / 脚本指纹：目标地址 + 请求体（脚本另加源码），同一份算同一个指纹。"""
+    urls, body = _command_payloads(text)
+    return hashlib.sha256(
+        f"{urls}\n{body}\n{extra}".encode("utf-8", "ignore")
+    ).hexdigest()
+
+
+def _command_blocked_repeat(text: str, extra: str = "") -> dict[str, Any] | None:
+    """这份命令 / 脚本刚被 WAF 拦过、还在窗口期内：原样重发只会续上封禁，直接拦在本地。"""
+    fingerprint = _command_fingerprint(text, extra)
+    repeat = _BLOCKED_REPEATS.get(fingerprint)
+    if not repeat or time.time() - repeat[0] >= WAF_REPEAT_WINDOW:
+        return None
+    return {
+        "ok": False,
+        "blocked": True,
+        "waf_suspected": True,
+        "repeated": True,
+        "error": (
+            f"这条命令 {int(WAF_REPEAT_WINDOW)} 秒内刚被 WAF 拦过一次，"
+            "平台没有再原样重发（重复同一载荷只会延长 IP 封禁）"
+        ),
+        "retry_hint": (
+            "这不是「打不通」，是被挡住了。接下来：先用一个普通 GET 确认这个入口此刻是否可达；"
+            "换一个真正不同的验证思路（换入口、换身份、换参数位置），而不是同一载荷换编码重放；"
+            "仍被拦就把这一项记 blocked，写清「被 WAF 拦截」，这已经算有结论。"
+        ),
+    }
+
 
 
 def scrub_headers(headers: dict[str, str]) -> tuple[dict[str, str], list[str]]:
@@ -915,6 +1197,7 @@ def http_request(
         slow_ms = _slow_down(host_key, min(2.0 ** strikes, 8.0))
         _HOST_WAF_AT[host_key] = time.time()
         _BLOCKED_REPEATS[fingerprint] = (time.time(), response.status_code)
+        _pace_log("waf_blocked", host_key, slow_ms, extra=f"strikes={strikes} {waf_reason}")
         result["waf_suspected"] = True
         result["waf_reason"] = waf_reason
         result["waf_strikes"] = strikes

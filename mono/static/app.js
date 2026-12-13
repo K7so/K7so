@@ -20,7 +20,7 @@ const state = {
   capabilityWeights: {}, capabilityHints: {},
   chatSessions: [], chatMessages: [], chatSessionId: null, chatBusy: false,
   chatProviders: [], chatProvider: "", chatTyping: false, chatAbort: null, chatStatus: null, chatTypingAt: 0,
-  chatPinned: true, chatSelecting: false, chatRenderDirty: false,
+  chatPinned: true, chatSelecting: false, chatRenderDirty: false, chatMsgSigs: null,
 };
 
 /* ---------------- utils ---------------- */
@@ -2744,11 +2744,38 @@ function typingText() {
 
 // 等待提示只在文案变化时重建；省略号是 CSS 动画，秒数只改那一小段文字。
 // 每秒整块重画会让省略号动画从头开始，看起来就是「一闪一闪」。
+// 基文案单独包一层 span：它要能被就地替换，不必连着整行一起重画。
 function renderTypingIndicator() {
   const base = typingText();
   if (!base) return "";
   if (!state.chatTypingAt) state.chatTypingAt = Date.now();
-  return `<div class="chat-typing"><span class="dot"></span><span class="typing-text">${esc(base)}${dotsHtml()}<span class="typing-elapsed">${elapsedText()}</span></span></div>`;
+  return `<div class="chat-typing"><span class="dot"></span><span class="typing-text"><span class="typing-base">${esc(base)}</span>${dotsHtml()}<span class="typing-elapsed">${elapsedText()}</span></span></div>`;
+}
+
+/* ★ 只更新「思考中…」那一行，不碰其余消息。
+   这一行带秒数、每秒都在变：它要是被算进内容指纹，等于每秒把整个消息区重建一次——
+   滚动位置、选区、焦点全丢，界面看起来就是「一直在刷新、一直没进展」，用户以为程序卡死。
+   所以它不进指纹，就地改这一行就够了。 */
+function chatRefreshTyping() {
+  const box = $("#chat-messages");
+  if (!box) return;
+  const base = typingText();
+  const node = box.querySelector(".chat-typing");
+  if (!base) {
+    if (node) node.remove();
+    return;
+  }
+  if (!node) {
+    box.insertAdjacentHTML("beforeend", renderTypingIndicator());
+    return;
+  }
+  const label = node.querySelector(".typing-base");
+  if (label && label.textContent !== base) label.textContent = base;
+  const elapsed = node.querySelector(".typing-elapsed");
+  if (elapsed) {
+    const text = elapsedText();
+    if (elapsed.textContent !== text) elapsed.textContent = text;
+  }
 }
 
 // 贴到底：当场贴一次，下一帧再贴一次，稍后再兜底层。
@@ -2910,19 +2937,21 @@ const STREAM_PAINT_MS = 60;
 // 超过这个长度就先按纯文本刷，等写完了再解析一次 Markdown
 const STREAM_PLAIN_LIMIT = 6000;
 
+/* 流式增量只往最后那条气泡尾巴上接字，不整页重排。
+   返回值：true = 已经就地补好了；false = 补不了，交给调用方整块重画。 */
 function paintStreamingBubble() {
   const box = $("#chat-messages");
-  if (!box) return;
+  if (!box) return false;
   // 正在拖选：先攒着，等松手再画（这时候追加文字会把按着的那一行顶走）
-  if (chatDragging()) { state.chatRenderDirty = true; return; }
+  if (chatDragging()) { state.chatRenderDirty = true; return false; }
   const messages = state.chatMessages || [];
   const last = messages[messages.length - 1];
-  if (!last || last.role !== "assistant" || !last.streaming) return;
+  if (!last || last.role !== "assistant" || !last.streaming) return false;
   const nodes = box.querySelectorAll(".chat-msg.assistant");
   const node = nodes[nodes.length - 1];
   const bubble = node ? node.querySelector(".chat-bubble") : null;
-  // DOM 里还没有"正在流式"的气泡（第一条增量刚来）：走一次完整渲染把骨架建起来
-  if (!bubble || !bubble.classList.contains("streaming")) { renderChatMessages("bottom"); return; }
+  // DOM 里还没有"正在流式"的气泡（第一条增量刚来）：补不了，交给调用方整块重画
+  if (!bubble || !bubble.classList.contains("streaming")) return false;
   const text = String(last.content || "");
   const render = (bubble.dataset.rendered === undefined) ? -1 : Number(bubble.dataset.rendered);
   if (text.length > STREAM_PLAIN_LIMIT) {
@@ -2948,13 +2977,15 @@ function paintStreamingBubble() {
     }
   }
   if (state.chatPinned) pinChatBottom(box);
+  return true;
 }
 
 function scheduleStreamPaint() {
   if (streamPaintTimer) return;
   streamPaintTimer = setTimeout(() => {
     streamPaintTimer = 0;
-    paintStreamingBubble();
+    // 气泡还没建起来就补不了（第一条增量刚到）：那时才整块重画一次
+    if (!paintStreamingBubble()) renderChatMessages("bottom");
   }, STREAM_PAINT_MS);
 }
 
@@ -3107,6 +3138,41 @@ function expandChatWindow() {
   if (box) box.scrollTop = beforeTop + (box.scrollHeight - beforeHeight);
 }
 
+/* 当前画出来的消息指纹：一样就说明界面不需要重画。
+   逐条记「身份 + 正文长度 + 卡片状态」，返回数组，方便逐条比出到底哪条变了。
+
+   ★ 「思考中…」那行**不进**指纹：它带秒数、每秒都在变，进了指纹等于每秒把整个
+   消息区重建一次——界面看起来就是「一直在闪、一直没进展」。它自己走 chatRefreshTyping
+   单独更新，就地改一行，不牵动别的消息。 */
+function chatMessageSigs(messages, firstShown, pendingQuestions) {
+  const shown = messages.slice(firstShown);
+  const out = [];
+  for (let i = 0; i < shown.length; i += 1) {
+    const m = shown[i];
+    // 不上屏的消息（工具过程、选择题前重复的助手气泡）不记：它们变了也不用重画
+    if (m.role === "tool" || m.role === "activity") continue;
+    if (m.role === "assistant" && pendingQuestions.has(String(m.content || "").trim())) continue;
+    let sig = `${m.role}:${String(m.content || "").length}:${m.error ? 1 : 0}:${m.streaming ? 1 : 0}`;
+    if (m.role === "choice" || m.role === "confirm") {
+      sig += `:${m.choice_id || m.action_id || ""}:${m.decision || ""}`;
+    }
+    if (m.role === "finding") sig += `:${m.id || m.finding_id || ""}:${m.status || ""}`;
+    out.push(sig);
+  }
+  return out;
+}
+
+/* 比一比新旧指纹：一条都没变返回 null；变了返回变了的下标；
+   条数都对不上返回 "all"（说明结构变了，只能整块重画）。 */
+function chatDiffSigs(oldSigs, newSigs) {
+  if (!oldSigs || oldSigs.length !== newSigs.length) return "all";
+  const changed = [];
+  for (let i = 0; i < newSigs.length; i += 1) {
+    if (oldSigs[i] !== newSigs[i]) changed.push(i);
+  }
+  return changed.length ? changed : null;
+}
+
 function renderChatMessages(anchor) {
   const box = $("#chat-messages");
   if (!box) return;
@@ -3137,6 +3203,7 @@ function renderChatMessages(anchor) {
   if (!messages.length && !state.chatTyping) {
     box.innerHTML = CHAT_EMPTY;
     state.chatPinned = true;
+    state.chatMsgSigs = null;
     return;
   }
   // 选择题卡片已经展示问题原文时，跳过重复的助手气泡
@@ -3148,6 +3215,33 @@ function renderChatMessages(anchor) {
   const windowSize = Math.max(CHAT_RENDER_MIN, Number(state.chatWindow) || CHAT_RENDER_MIN);
   const firstShown = Math.max(0, messages.length - windowSize);
   const shown = firstShown ? messages.slice(firstShown) : messages;
+
+  // ★ 内容没变就别碰 DOM（v3.7.33）
+  // 这一页每 1.5 秒被轮询重画一次，每次都是 innerHTML 整块替换：
+  // 消息区被清空重建 → 滚动位置、选区、焦点全丢 → 界面看起来「一直在闪、一直没进展」。
+  // 实测一页跑一分钟被重建十几次，其中大半是「思考中…」那行的秒数把指纹改掉了——
+  // 指纹里不该有它，那行自己单独更新就行。
+  // 判定放在构建 HTML 之前：内容没变时连 Markdown 都不用重新解析，省的不只是闪烁。
+  const msgSigs = chatMessageSigs(messages, firstShown, pendingQuestions);
+  const changed = chatDiffSigs(state.chatMsgSigs, msgSigs);
+  if (changed === null && box.childElementCount) {
+    // 一条都没变：只是「思考中…」那行要动，只改那一行
+    chatRefreshTyping();
+    state.chatRenderDirty = false;
+    return;
+  }
+  // 只有最后一条在长（模型正在流式输出）：只补那一条气泡，不重建整块
+  if (changed !== "all" && changed.length === 1 && box.childElementCount
+      && changed[0] === msgSigs.length - 1) {
+    const tail = messages[messages.length - 1];
+    if (tail && tail.role === "assistant" && tail.streaming && paintStreamingBubble()) {
+      state.chatMsgSigs = msgSigs;
+      chatRefreshTyping();
+      state.chatRenderDirty = false;
+      return;
+    }
+  }
+
   const earlier = firstShown
     ? `<button class="chat-earlier" id="chat-earlier" type="button">更早的 ${firstShown} 条已折叠 · 点开</button>`
     : "";
@@ -3176,6 +3270,7 @@ function renderChatMessages(anchor) {
   const keepSelection = chatHasSelection(box) ? captureChatSelection(box) : null;
   box.innerHTML = earlier + parts + typing;
   if (keepSelection) restoreChatSelection(box, keepSelection);
+  state.chatMsgSigs = msgSigs;
   // 滚动位置在这一帧里才落定，下一帧再算「当前看到哪一条」
   requestAnimationFrame(() => markOutlineActive());
   if (!state.chatTyping) state.chatTypingAt = 0;
@@ -3261,6 +3356,7 @@ async function loadChat() {
   const sessions = (await api("/api/chat/sessions")) || [];
   state.chatSessions = sessions;
   state.chatMessages = state.chatMessages || [];
+  state.chatMsgSigs = null;
   if (!state.chatSessionId && sessions.length) {
     await openChatSession(sessions[0].id);
     return;
@@ -3283,6 +3379,7 @@ async function openChatSession(sessionId) {
   state.chatStopped = false;
   state.chatWindow = CHAT_RENDER_MIN;
   const data = await api(`/api/chat/sessions/${sessionId}`);
+  state.chatMsgSigs = null;
   state.chatMessages = (data.messages || [])
     .filter((item) => item.role !== "tool")
     .map((item) => {
@@ -3365,6 +3462,7 @@ async function newChatSession() {
   state.chatSessions.unshift({ id: data.id, title: data.title, created_at: data.created_at, updated_at: data.created_at, message_count: 0 });
   state.chatSessionId = data.id;
   state.chatMessages = [];
+  state.chatMsgSigs = null;
   state.chatWindow = CHAT_RENDER_MIN;
   state.chatPinned = true;
   state.chatStopped = false;
@@ -4100,6 +4198,7 @@ $("#chat-session-list").addEventListener("click", (event) => {
         if (state.chatSessionId === sessionId) {
           state.chatSessionId = null;
           state.chatMessages = [];
+          state.chatMsgSigs = null;
         }
         renderChatSessions();
         renderChatMessages();

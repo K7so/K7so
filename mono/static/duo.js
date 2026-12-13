@@ -110,6 +110,8 @@ function duoLaneNew(key) {
     pinned: true,
     paint: 0,
     dirty: false,
+    // 当前画出来的消息指纹：内容没变就不重建 DOM（见 duoRender）
+    msgSigs: null,
   };
 }
 
@@ -265,6 +267,7 @@ async function duoClearLane(key) {
   lane.seq = 0;
   lane.typing = "";
   lane.pinned = true;
+  lane.msgSigs = null;
   duoRender(key, "");
   duoSetState(key);
   toast("这一栏已清空");
@@ -554,6 +557,56 @@ function duoTypingHtml(lane) {
   return `<div class="chat-typing duo-typing"><span class="dot"></span><span class="typing-text">${esc(text)}</span></div>`;
 }
 
+/* 这一栏当前画出来的消息指纹：一样就说明界面不需要重画。
+   逐条记「身份 + 正文长度 + 卡片状态」，返回数组，方便逐条比出到底哪条变了。
+
+   ★ 「思考中…」那行**不进**指纹。那行带秒数、每秒都在变（stale 判定还会让它在
+   「执行下一步…」和「思考中…」之间来回跳），进了指纹等于每隔一秒就把整个消息区
+   重建一次——界面看起来就是「一直在闪、一直没进展」，用户以为程序卡死了。
+   它自己走 duoRefreshTyping 单独更新，一行的事，不牵动别的消息。 */
+function duoMessageSigs(messages, firstShown) {
+  const shown = messages.slice(firstShown);
+  const out = [];
+  for (let i = 0; i < shown.length; i += 1) {
+    const m = shown[i];
+    let sig = `${m.role}:${String(m.content || "").length}:${m.error ? 1 : 0}:${m.streaming ? 1 : 0}`;
+    if (m.role === "choice" || m.role === "confirm") {
+      sig += `:${m.choice_id || m.action_id || ""}:${m.decision || ""}`;
+    }
+    if (m.role === "finding") sig += `:${m.id || m.finding_id || ""}:${m.status || ""}`;
+    out.push(sig);
+  }
+  return out;
+}
+
+/* 比一比新旧指纹：一条都没变返回 null；变了返回变了的下标；
+   条数都对不上返回 "all"（说明结构变了，只能整块重画）。 */
+function duoDiffSigs(oldSigs, newSigs) {
+  if (!oldSigs || oldSigs.length !== newSigs.length) return "all";
+  const changed = [];
+  for (let i = 0; i < newSigs.length; i += 1) {
+    if (oldSigs[i] !== newSigs[i]) changed.push(i);
+  }
+  return changed.length ? changed : null;
+}
+
+/* 内容没变、只是「思考中…」那行要动的时候，只改那一行，
+   不去重建整个消息区——重建一次，滚动位置和选区就没了。 */
+function duoRefreshTyping(key, lane, box) {
+  const text = duoTypingText(lane);
+  const node = box.querySelector(".duo-typing");
+  if (!text) {
+    if (node) node.remove();
+    return;
+  }
+  if (!node) {
+    box.insertAdjacentHTML("beforeend", duoTypingHtml(lane));
+    return;
+  }
+  const label = node.querySelector(".typing-text");
+  if (label && label.textContent !== text) label.textContent = text;
+}
+
 function duoBubble(message, index, role) {
   const text = String(message.content || "");
   const streaming = !!message.streaming;
@@ -600,12 +653,39 @@ function duoRender(key, anchor) {
   if (!messages.length && !duoTypingText(lane)) {
     box.innerHTML = `<div class="chat-empty duo-empty"><p>等一句话就开始。${esc(lane.modelName || "")} 的每一步都会留在这里。</p></div>`;
     lane.pinned = true;
+    lane.msgSigs = null;
     return;
   }
   // 同样只铺最近这些条：一栏跑一天下来能有上千条，全塞进 DOM 会卡到打不动字
   const windowSize = Math.max(240, Number(lane.window) || 240);
   const firstShown = Math.max(0, messages.length - windowSize);
   const shown = firstShown ? messages.slice(firstShown) : messages;
+
+  // ★ 内容没变就别碰 DOM（v3.7.33）
+  // 这一栏每 1.5 秒被轮询重画一次，每次都是 innerHTML 整块替换：
+  // 消息区被清空重建 → 滚动位置、选区、焦点全丢 → 界面看起来「一直在闪、一直没进展」。
+  // 实测一栏跑一分钟被重建 10 次，其中大半是「思考中…」那行的秒数把指纹改掉了——
+  // 指纹里不该有它，那行自己单独更新就行。
+  const msgSigs = duoMessageSigs(messages, firstShown);
+  const changed = duoDiffSigs(lane.msgSigs, msgSigs);
+  if (changed === null && box.childElementCount) {
+    // 一条都没变：只是「思考中…」那行要动，只改那一行
+    duoRefreshTyping(key, lane, box);
+    lane.dirty = false;
+    return;
+  }
+  // 只有最后一条在长（模型正在流式输出）：只补那一条气泡，不重建整块
+  if (changed !== "all" && changed.length === 1 && box.childElementCount
+      && changed[0] === msgSigs.length - 1) {
+    const tail = messages[messages.length - 1];
+    if (tail && tail.role === "assistant" && tail.streaming && duoPaint(key)) {
+      lane.msgSigs = msgSigs;
+      duoRefreshTyping(key, lane, box);
+      lane.dirty = false;
+      return;
+    }
+  }
+
   const earlier = firstShown
     ? `<button class="chat-earlier" data-duo-earlier="${key}" type="button">更早的 ${firstShown} 条已折叠 · 点开</button>`
     : "";
@@ -621,6 +701,7 @@ function duoRender(key, anchor) {
   const keep = chatHasSelection(box) ? captureChatSelection(box) : null;
   box.innerHTML = earlier + parts + duoTypingHtml(lane);
   if (keep) restoreChatSelection(box, keep);
+  lane.msgSigs = msgSigs;
   lane.dirty = false;
   if (!box.clientHeight) return;
   if (mode === "answer") {
@@ -637,23 +718,22 @@ function duoRender(key, anchor) {
   }
 }
 
-/* 流式增量只改最后一条气泡，不整页重排：两栏同时输出时这是唯一不卡的办法 */
+/* 流式增量只改最后一条气泡，不整页重排：两栏同时输出时这是唯一不卡的办法。
+   返回值：true = 已经就地补好了；false = 补不了（气泡还没建起来），交给调用方整块重画。 */
 function duoPaint(key) {
   const lane = DUO.lanes[key];
   const box = duoEl(key);
-  if (!lane || !box) return;
+  if (!lane || !box) return false;
   const last = lane.messages[lane.messages.length - 1];
-  if (!last || last.role !== "assistant" || !last.streaming) return;
+  if (!last || last.role !== "assistant" || !last.streaming) return false;
   const nodes = box.querySelectorAll(".chat-msg.assistant");
   const node = nodes[nodes.length - 1];
   const bubble = node && node.querySelector(".chat-bubble");
-  if (!bubble) {
-    duoRender(key, "bottom");
-    return;
-  }
+  if (!bubble) return false;
   bubble.classList.add("streaming");
   bubble.textContent = String(last.content || "");
   if (lane.pinned !== false) pinChatBottom(box);
+  return true;
 }
 
 function duoSchedulePaint(key) {
@@ -661,7 +741,8 @@ function duoSchedulePaint(key) {
   if (!lane || lane.paint) return;
   lane.paint = requestAnimationFrame(() => {
     lane.paint = 0;
-    duoPaint(key);
+    // 气泡还没建起来就补不了（第一条增量刚到）：那时才整块重画一次
+    if (!duoPaint(key)) duoRender(key, "bottom");
   });
 }
 
@@ -936,6 +1017,7 @@ async function duoReload(key, quiet) {
   if (lane.pairId && lane.pairId !== duoPairId()) return;
   lane.messages = duoFromDetail(detail);
   lane.seq = Math.max(lane.seq, Number(detail.seq || 0));
+  lane.msgSigs = null;
   if (!quiet) duoRender(key, "bottom");
   else duoRender(key, "");
 }
@@ -1415,6 +1497,7 @@ async function duoOpenPair(pairId) {
     lane.modelId = String(item.model_id || "");
     lane.messages = duoFromDetail(detail);
     lane.seq = Number(detail.seq || 0);
+    lane.msgSigs = null;
     lane.running = !!detail.running;
     DUO.lanes[key] = lane;
 

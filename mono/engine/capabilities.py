@@ -26,7 +26,7 @@ CAPABILITIES: list[dict[str, str]] = [
     {"key": "xss_reflected", "name": "反射型 XSS", "group": "注入攻击", "description": "在参数中注入脚本并验证是否原样反射到响应。"},
     {"key": "xss_stored", "name": "存储型 XSS", "group": "注入攻击", "description": "在写入点提交脚本后重新读取页面，验证持久化输出。"},
     {"key": "xss_dom", "name": "DOM 型 XSS", "group": "注入攻击", "description": "检查前端对 location/hash 等可控输入的不安全拼接。"},
-    {"key": "sqli", "name": "SQL 注入", "group": "注入攻击", "description": "字符型/整型/报错/UNION/堆叠/时间盲注一并验，按注入点实际形态选手法。"},
+    {"key": "sqli", "name": "SQL 注入", "group": "注入攻击", "description": "用布尔真/假对照与报错分支验证参数是否进入 SQL，不导出数据、不执行写操作。"},
     {"key": "nosql", "name": "NoSQL 注入", "group": "注入攻击", "description": "针对 Mongo 等文档数据库的参数对象注入测试。"},
     {"key": "orm_injection", "name": "ORM / HQL 注入", "group": "注入攻击", "description": "测试 Hibernate、MyBatis 等 ORM 拼接点的注入面。"},
     {"key": "ssti", "name": "模板注入 SSTI", "group": "注入攻击", "description": "在模板参数中注入表达式并观察渲染结果。"},
@@ -512,8 +512,11 @@ def context_text() -> str:
         "读取敏感信息={sensitive}、删除类操作={delete}。"
         "自动继续（跑完一轮把预设话原样发出去，即自动迭代）由用户在对话页控制，不在能力页设开关。"
         "每次处理用户输入前都已重新读取本快照，请以此为准；若不确定，调用 list_capabilities 再确认一次。"
-        "另外：绕过与变形手法（编码、大小写、注释、重复写、分块等）不需要单独开关——"
-        "勾选了某类探测能力，它的常规绕过方式就已经默认允许，直接用，不要因为「没勾选绕过项」而放弃验证。"
+            "另外：编码、大小写、注释这类**无害的参数变形**（同一验证思路换个写法再试一次）不需要单独开关——"
+            "勾选了某类探测能力就默认允许，用它来确认「这个参数到底有没有被后端解析」，"
+            "不要因为「没勾选绕过项」而放弃验证。"
+            "但这跟「拿变形载荷去撞防护」是两回事：**不要为了试 WAF 强度、试拦截规则而故意发高危特征请求**——"
+            "那类测试没有结论价值，却会把整段 IP 送进封禁名单。被拦就是该项的结论，记 blocked 即可。"
     ).format(
         sensitive="询问" if ask_enabled(ASK_SENSITIVE_KEY) else "不询问",
         delete="询问" if ask_enabled(ASK_DELETE_KEY) else "不询问",

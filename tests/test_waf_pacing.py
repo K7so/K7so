@@ -36,6 +36,12 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(("PASS  " if ok else "FAIL  ") + name + (f"  [{detail}]" if detail and not ok else ""))
 
 
+def _payloads_of(command: str) -> tuple[str, str]:
+    """取一条命令里真正会发到服务器上的东西：地址 + 请求体。"""
+    urls, body = shell._command_payloads(command)
+    return " ".join(urls), body
+
+
 # ---------------- 1. 攻击特征识别 ----------------
 
 AGGRESSIVE_CASES = [
@@ -184,8 +190,121 @@ check("并发时不会一个都不等", sum(1 for g in gaps if g < base_gap * 0.
 agent_src = (ROOT / "mono/engine/agent.py").read_text(encoding="utf-8")
 check("提示词要求换验证思路", "换个**验证思路**" in agent_src, "")
 check("提示词点名不许连着发同一特征", "同一个特征不要连着发" in agent_src, "")
-check("提示词禁止绕开限速", "不要用 run_shell 里的 curl" in agent_src, "")
 check("提示词讲了攻击特征的代价", "整段 IP 被封" in agent_src, "")
+# 提示词要讲清楚：限速对三个出口都生效，换工具绕不开
+check("提示词说清限速覆盖命令出口", "这条限速对 `http_request`、`run_shell`、`run_python` 三个出口全都生效" in agent_src, "")
+check("提示词明确说换工具绕不开", "换工具绕不开节奏" in agent_src, "")
+
+# ---------------- 8. 命令 / 脚本出口也限速（v3.7.32） ----------------
+# 模型完全可以用 run_shell: curl ... 绕开 http_request 的限速，
+# 那时 WAF 看到的就是一台毫无节奏的扫描器，IP 很快被封。
+# 所以命令与脚本里的目标主机必须走同一套限速。
+
+check("curl 命令被认出发 HTTP", shell.command_targets_http("curl -s -i https://example.com/login"))
+check("普通命令不算发 HTTP", not shell.command_targets_http("ls -la /tmp"))
+check("python 脚本被认出发 HTTP", shell.command_targets_http("import requests\nrequests.get('http://a.test/x')"))
+
+keys = shell._script_host_keys("curl -s -i https://example.com/login")
+check("从 curl 里取出目标主机", keys == ["https://example.com"], f"得到 {keys}")
+keys = shell._script_host_keys("nmap -sV 10.0.0.1")
+check("非 HTTP 命令不取主机", keys == [], f"得到 {keys}")
+
+# 命令输出里的 WAF 拦截页要能认出来
+hit = shell._script_waf_hit("HTTP/1.1 403 Forbidden\nServer: nginx\nContent-Type: text/html", "")
+check("认得出 403 状态行", bool(hit), hit)
+hit = shell._script_waf_hit("<html><body>" + "访问被拒绝，请完成验证。" * 8 + "</body></html>", "")
+check("认得出中文拦截页", bool(hit), hit)
+hit = shell._script_waf_hit('{"code": 403, "msg": "order 40312 created"}', "")
+check("JSON 里的 403 不误判", not hit, hit)
+hit = shell._script_waf_hit("ok", "")
+check("短输出不误判", not hit, hit)
+
+# 真实限速：连续两条 curl 之间必须留间隔
+shell._HOST_GAP.clear()
+shell._HOST_LAST.clear()
+shell._HOST_STRIKES.clear()
+shell._HOST_WAF_AT.clear()
+shell._BLOCKED_REPEATS.clear()
+
+run_cwd = Path(TMP)
+# 用一批本测试独有的主机名，并清掉状态：
+# 复用别的测试用过的名字会吃到遗留的限速状态，判定就不确定了。
+shell._HOST_LAST.pop("http://cmd-pace.test", None)
+shell._HOST_GAP.pop("http://cmd-pace.test", None)
+started = time.time()
+first_run = shell.run_command("curl -s -o /dev/null https://cmd-pace.test/a", run_cwd, timeout=20)
+second_run = shell.run_command("curl -s -o /dev/null https://cmd-pace.test/b", run_cwd, timeout=20)
+cmd_gap = time.time() - started
+check("run_command 回执里带 paced_ms", bool(first_run.get("paced_ms")), str(first_run.get("paced_ms")))
+check("两条 curl 之间留了间隔", cmd_gap >= base_gap * 0.8, f"{cmd_gap:.2f}s")
+
+started = time.time()
+shell.run_command("echo hello-waf-suite", run_cwd, timeout=20)
+plain_gap = time.time() - started
+check("普通命令不被限速", plain_gap < base_gap * 0.8, f"{plain_gap:.2f}s")
+
+# 脚本出口同样限速
+shell._HOST_LAST.clear()
+started = time.time()
+shell.run_script(
+    "import urllib.request\n"
+    "urllib.request.urlopen('https://py-pace.test/a', timeout=8).read()\n",
+    run_cwd,
+    timeout=20,
+)
+shell.run_script(
+    "import urllib.request\n"
+    "urllib.request.urlopen('https://py-pace.test/b', timeout=8).read()\n",
+    run_cwd,
+    timeout=20,
+)
+py_gap = time.time() - started
+check("run_python 两次之间留了间隔", py_gap >= base_gap * 0.8, f"{py_gap:.2f}s")
+
+# 攻击特征按「URL + 请求体」判断，不能拿整条命令去匹配
+# （否则 `grep -i 'delete from' backup.sql` 这种会被误判降速）
+mark = shell.aggressive_marker(*_payloads_of("grep -i 'delete from' backup.sql"))
+check("grep 命令不算攻击特征", not mark, mark)
+mark = shell.aggressive_marker(*_payloads_of("curl -s 'https://x.test/a?id=1 union select 1,2,3'"))
+check("curl 里的 union select 认得出", bool(mark), mark)
+mark = shell.aggressive_marker("https://x.test/a?id=1%20union%20select%201", "")
+check("URL 编码的 union select 认得出", bool(mark), mark)
+mark = shell.aggressive_marker("https://x.test/a?q=%3cscript%3ealert(1)%3c/script%3e", "")
+check("URL 编码的 script 标签认得出", bool(mark), mark)
+mark = shell.aggressive_marker("https://x.test/a?q=%252e%252e%252f", "")
+check("双层编码的目录穿越认得出", bool(mark), mark)
+
+# 同一份命令被拦后不原样重发
+shell._BLOCKED_REPEATS.clear()
+repeat_cmd = "curl -s -i https://cmd-repeat.test/x"
+shell._BLOCKED_REPEATS[shell._command_fingerprint(repeat_cmd)] = (time.time(), 403)
+rep = shell._command_blocked_repeat(repeat_cmd)
+check("同一份命令被拦后原样重发被本地拦下", rep is not None and bool(rep.get("repeated")), str(rep))
+check("换一条不同命令可以放行", shell._command_blocked_repeat("curl -s -i https://cmd-repeat.test/y") is None)
+
+# WAF 拦截的停手提示不能被「换写法再试」覆盖掉
+from mono.engine import agent as agent_mod  # noqa: E402
+
+waf_result = {"ok": False, "exit_code": 22, "waf_suspected": True, "repeated": True}
+check("WAF 拦截时不再提示「换个写法再试」", agent_mod.script_http_hint(waf_result, "curl https://a.test") == "")
+normal_result = {"ok": False, "exit_code": 22}
+check("普通失败仍给「换写法再试」", agent_mod.script_http_hint(normal_result, "curl https://a.test") != "")
+check("普通失败也不被 WAF 判定误伤", "waf_suspected" not in normal_result)
+
+# ---------------- 9. 只做存在性检测、不主动触发 WAF（v3.7.32） ----------------
+# 平台自己不能去撞目标的防护机制：这类测试没有结论价值，
+# 却会把整段 IP 送进封禁名单，损失的是后面所有测试面。
+
+caps_src = (ROOT / "mono/engine/capabilities.py").read_text(encoding="utf-8")
+check("提示词写明不主动触发 WAF", "不主动触发目标的防护机制" in agent_src, "")
+check("提示词写明被拦即结论", "「被拦」就是该项的结论" in agent_src, "")
+check("提示词写明验证用最小无害载荷", "验证用最小无害载荷" in agent_src, "")
+check("提示词写明机制成立就够", "不用「危害 payload」当证明" in agent_src, "")
+check("连续追问提示也挡住硬闯", "这项的结论就是被 WAF 拦住了" in agent_src, "")
+check("SQL 注入项改成存在性口径", "用布尔真/假对照与报错分支验证" in caps_src, "")
+check("能力清单不再要求 UNION 取数", "UNION/堆叠/时间盲注一并验" not in caps_src, "")
+check("绕过手法说明区分「撞防护」", "不要为了试 WAF 强度" in caps_src, "")
+check("能力清单里没有检测 WAF 防护这一项", '"waf' not in caps_src.lower() or "waf_strength" not in caps_src, "")
 
 # ---------------- 汇总 ----------------
 
