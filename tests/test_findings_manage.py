@@ -181,7 +181,7 @@ def main() -> int:
         check("切回标签页立刻补一次", "visibilitychange" in js)
         check("轮询间隔压到两秒内", "FINDINGS_POLL_MS = 2000" in js)
         check("模型一归档就立刻刷新这一页",
-              'event.type === "finding"' in js and 'if (state.page === "findings") loadFindings({ quiet: true })' in js)
+              'event.type === "finding"' in js and 'if (state.page === "findings") { startFindingsWatch(); loadFindings({ quiet: true })' in js)
         # 归档那一刻的对话进度不点名是哪条漏洞：标题/等级/URL 只属于这一页
         agent_src = (ROOT / "mono/engine/agent.py").read_text(encoding="utf-8")
         finding_line = agent_src.split("def _finding_progress(")[1].split("\ndef ")[0]

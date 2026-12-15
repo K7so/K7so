@@ -15,6 +15,11 @@ const DUO = {
   notes: [],
   lastNote: 0,
   timer: 0,
+  // 轮询空闲计数：连续两拍没有任何一栏在跑、也没有新记录，就把定时器停掉
+  idlePolls: 0,
+  polling: false,
+  // 协同记录面板用户是不是贴在底部看：往上翻过就别每来一条新记录把他拽回去
+  notesPinned: true,
   tab: "a",
 };
 
@@ -227,6 +232,8 @@ function duoShowLane(key, focus) {
         });
     }
   }
+  // 切到在跑的那一栏：轮询要开着（闲着的时候定时器是停掉的）
+  if (typeof duoPollBusy === "function" && duoPollBusy()) duoEnsurePolling();
   if (focus) document.getElementById(`duo-${want}-input`)?.focus();
 }
 
@@ -800,7 +807,7 @@ function duoEvent(key, event, owner) {
     lane.typing = "继续下一步";
     lane.typingAt = Date.now();
     lane.waiting = false;
-    if (text && progressIsKey(level, text)) {
+    if (text && progressIsKey(level, text) && lane.pinned !== false) {
       anchor = "bottom";
       lane.pinned = true;
     }
@@ -816,9 +823,11 @@ function duoEvent(key, event, owner) {
     }
     lane.typing = "继续下一步";
     lane.typingAt = Date.now();
-    anchor = "bottom";
-    lane.pinned = true;
-    if (state.page === "findings") loadFindings({ quiet: true }).catch(() => {});
+    if (lane.pinned !== false) {
+      anchor = "bottom";
+      lane.pinned = true;
+    }
+    if (state.page === "findings") { startFindingsWatch(); loadFindings({ quiet: true }).catch(() => {}); }
     if (state.page === "dashboard") loadDashboard().catch(() => {});
   } else if (event.type === "activity" || event.type === "tool") {
     duoFinalize(key);
@@ -893,13 +902,15 @@ function duoEvent(key, event, owner) {
     }
     lane.typing = `自动继续中 · 第 ${event.round || 2} 轮已开始`;
     lane.typingAt = Date.now();
-    anchor = "bottom";
-    lane.pinned = true;
+    if (lane.pinned !== false) {
+      anchor = "bottom";
+      lane.pinned = true;
+    }
   } else if (event.type === "auto_end") {
     duoFinalize(key);
     lane.typing = "";
     messages.push({ role: "progress", content: `自动继续结束：${event.reason || "已完成"}（共 ${event.rounds || 1} 轮）`, level: "step" });
-    anchor = "bottom";
+    if (lane.pinned !== false) anchor = "bottom";
   } else if (event.type === "done") {
     duoFinalize(key);
     lane.typing = "";
@@ -1032,6 +1043,7 @@ function duoDraft() {
   duoSavePair(0);
   DUO.notes = [];
   DUO.lastNote = 0;
+  DUO.notesPinned = true;
   const title = document.getElementById("duo-title");
   if (title) title.textContent = `${DUO.group || "P"} 组协同`;
   document.getElementById("duo-budget")?.classList.add("hidden");
@@ -1150,6 +1162,9 @@ async function duoSay(keys, text) {
     // 一开满，切组和下发就全卡在队列里了。其它栏的状态走轮询，切过去再补历史挂流。
     if (key === DUO.tab) duoAttach(key).catch(() => {});
   });
+  // 下发后恢复轮询：任务跑着的时候每 1.5 秒对一次状态/协同记录
+  duoEnsurePolling();
+  duoPollNotes().catch(() => {});
   auditHint(res);
 }
 
@@ -1245,6 +1260,7 @@ function duoRenderNotes() {  const list = document.getElementById("duo-peer-list
   if (!items.length) {
     // 空的时候什么都不写：这句说明性文案用户明确不要，面板空着比塞一句解释干净
     list.innerHTML = "";
+    DUO.notesPinned = true;
     return;
   }
   list.innerHTML = items.map((note) => {
@@ -1265,14 +1281,46 @@ function duoRenderNotes() {  const list = document.getElementById("duo-peer-list
       <div class="duo-note-time">${esc(fmtTime(note.created_at))}</div>
     </div>`;
   }).join("");
-  list.scrollTop = list.scrollHeight;
+  // 用户自己往上翻着看协同记录时，新来的那条别把他拽回底部；贴着底部看才跟着滚
+  if (DUO.notesPinned !== false) list.scrollTop = list.scrollHeight;
+}
+
+/* ---------------- 轮询控制：有活才快查，没活就停 ----------------
+   以前任务跑完以后每 1.5 秒还在拉 /notes（每 3 拍再拉一次 /groups），
+   页面闲着也一直发请求、一直在重画。现在：有任何一栏在跑 → 1.5 秒一拍；
+   连续两拍确认都没在跑、也没新记录 → 停掉定时器，等下次下发/切回页面再开始。 */
+const DUO_POLL_MS = 1500;
+const DUO_POLL_IDLE_LIMIT = 2;
+
+function duoStopPolling() {
+  if (DUO.timer) clearInterval(DUO.timer);
+  DUO.timer = 0;
+  DUO.idlePolls = 0;
+}
+
+function duoEnsurePolling() {
+  if (!DUO.timer) DUO.timer = setInterval(duoPollNotes, DUO_POLL_MS);
+}
+
+function duoPollBusy() {
+  const now = Date.now();
+  return duoLaneKeys().some((key) => {
+    const lane = DUO.lanes[key];
+    if (!lane) return false;
+    if (lane.running || lane.ctrl) return true;
+    return !!(lane.dispatchedAt && now - Number(lane.dispatchedAt) < DUO_RUN_GRACE_MS);
+  });
 }
 
 async function duoPollNotes() {
-  if (!DUO.pair) return;
+  if (!DUO.pair) { duoStopPolling(); return; }
+  // 标签页在后台就先不拉：切回来时 visibilitychange 会立刻补一次
+  if (document.hidden) return;
   // 上一拍还没回来就跳过这一拍：连接一堵，1.5 秒一次会越堆越多，反而更打不开
   if (DUO.polling) return;
   DUO.polling = true;
+  let gotNew = false;
+  let staleGroup = false;
   // 这一拍问的是哪一组、哪一次打开：请求飞在路上时用户可能已经切走了，
   // 回来直接往「当前组」写，就会把 P 组的运行状态/域名糊到 L 组头上
   const pairId = Number(DUO.pair.id);
@@ -1281,10 +1329,11 @@ async function duoPollNotes() {
     // 8 秒还没回来就放弃这一拍：连接被占满时不能让轮询永远挂着，
     // 否则 DUO.polling 一直为 true，之后再也不轮询，界面就「死」在那了
     const data = await api(`/api/chat/pairs/${pairId}/notes?after=${DUO.lastNote}`, { timeout: 8000 });
-    if (seqAt !== (DUO.openSeq || 0) || duoPairId() !== pairId) return;
+    if (seqAt !== (DUO.openSeq || 0) || duoPairId() !== pairId) { staleGroup = true; return; }
     if (data.notes && data.notes.length) {
       DUO.notes = DUO.notes.concat(data.notes);
       DUO.lastNote = Number(data.last || DUO.lastNote);
+      gotNew = true;
       duoRenderNotes();
     }
     if (typeof data.budget === "number") duoBudget(data.budget);
@@ -1356,16 +1405,31 @@ async function duoPollNotes() {
     DUO.pollTick = (DUO.pollTick || 0) + 1;
     if (DUO.pollTick % 3 === 0) duoRefreshRailStatus().catch(() => {});
   } catch (error) { /* 轮询失败不打扰 */ }
-  finally { DUO.polling = false; }
+  finally {
+    DUO.polling = false;
+    if (!staleGroup) {
+      if (duoPollBusy() || gotNew) {
+        DUO.idlePolls = 0;
+        duoEnsurePolling();
+      } else {
+        DUO.idlePolls = (DUO.idlePolls || 0) + 1;
+        if (DUO.idlePolls >= DUO_POLL_IDLE_LIMIT) duoStopPolling();
+      }
+    }
+  }
 }
 
 function duoShowDuo() {
   document.getElementById("duo-view")?.classList.remove("hidden");
   document.getElementById("chat-layout")?.classList.add("hidden");
+  // 回到双栏：补一拍看有没有新记录；有栏在跑会自动恢复成 1.5 秒轮询
+  if (DUO.pair) duoPollNotes().catch(() => {});
 }
 
 function duoShowSingle() {
   document.getElementById("duo-view")?.classList.add("hidden");
+  // 单会话页用不着协同记录轮询：停掉，别让它跟着一路发请求
+  if (typeof duoStopPolling === "function") duoStopPolling();
   const layout = document.getElementById("chat-layout");
   if (!layout) return;
   layout.classList.remove("hidden");
@@ -1543,7 +1607,9 @@ async function duoOpenPair(pairId) {
   // 只给正在看的那一栏挂流（duoShowLane 里做）：一栏一条，连接数才不会被吃光
   duoShowLane(duoStoredTab());
   duoOpenHistory(false);
-  if (!DUO.timer) DUO.timer = setInterval(duoPollNotes, 1500);
+  // 换组/重开：协同记录回到「贴底看」，有栏在跑才每 1.5 秒轮询，闲着会自己停
+  DUO.notesPinned = true;
+  duoEnsurePolling();
   duoPollNotes().catch(() => {});
   duoRefreshHistory().catch(() => {});
 }
@@ -1565,6 +1631,7 @@ async function duoNewSession() {
   }
   await api(`/api/chat/pairs/${pair.id}`, { method: "DELETE" });
   DUO.pair = null;
+  if (typeof duoStopPolling === "function") duoStopPolling();
   DUO.notes = [];
   DUO.lastNote = 0;
   DUO.labels = {};
@@ -1628,6 +1695,17 @@ async function duoBoot() {
 function duoBindLane(key) {
   const form = document.getElementById(`duo-${key}-form`);
   const input = document.getElementById(`duo-${key}-input`);
+  // 记住用户是不是贴着底部看这一栏：手动往上翻过就别每来一条进展把他拽回底部
+  // （单会话页有 scroll 监听，双栏页以前没有，lane.pinned 永远是 true → 翻不上去）
+  const msgBox = duoEl(key);
+  if (msgBox && !msgBox.dataset.pinBound) {
+    msgBox.dataset.pinBound = "1";
+    msgBox.addEventListener("scroll", () => {
+      const lane = DUO.lanes[key];
+      if (!lane || !msgBox.clientHeight) return;
+      lane.pinned = chatPinned(msgBox);
+    }, { passive: true });
+  }
   if (form && input && !form.dataset.bound) {
     form.dataset.bound = "1";
     form.addEventListener("submit", (event) => {
@@ -2159,6 +2237,21 @@ document.addEventListener("DOMContentLoaded", () => {
 
   duoLaneKeys().forEach(duoBindLane);
   duoBindRail();
+
+  // 协同记录面板：记住用户是不是贴着底部看，往上翻过就不跟着新记录往下跳
+  const peerList = document.getElementById("duo-peer-list");
+  if (peerList) {
+    peerList.addEventListener("scroll", () => {
+      DUO.notesPinned = (peerList.scrollHeight - peerList.scrollTop - peerList.clientHeight) < 40;
+    }, { passive: true });
+  }
+  // 切回标签页：把双栏状态补一拍；有栏在跑会自动把轮询开起来
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    if (state.page !== "chat" || !DUO.pair) return;
+    if (document.getElementById("duo-view")?.classList.contains("hidden")) return;
+    duoPollNotes().catch(() => {});
+  });
 
   // 点面板外面 / 按 Esc 收起设置面板
   document.addEventListener("click", (event) => {

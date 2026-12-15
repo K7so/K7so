@@ -137,6 +137,24 @@
       <div class="panel scope-banner" id="dash-scope"></div>
     </section>
 
+    <!-- 渗透测试：从仪表盘「最近作业 → 全部」或新建作业后跳过来 -->
+    <section class="page hidden" id="page-scans">
+      <div class="page-head">
+        <div>
+          <h1>渗透测试</h1>
+          <p>所有已创建的作业都在这里：查看进度、打开详情、取消正在跑的任务。</p>
+        </div>
+        <div class="actions">
+          <button class="btn primary" id="scan-new">新建渗透测试</button>
+          <button class="btn" id="scan-refresh">刷新</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><span>作业列表</span><span class="hint" id="scan-hint">—</span></div>
+        <div class="table-wrap" id="scan-table"></div>
+      </div>
+    </section>
+
     <!-- 智能工作 -->
     <section class="page hidden" id="page-chat">
       <!-- 双模型协同：左右两栏各接一个模型，中间是它们之间的对话 -->

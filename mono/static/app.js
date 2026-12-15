@@ -382,8 +382,11 @@ async function navigate(page) {
   // 智能工作要铺满整窗：给 body 挂个标记，让这一页去掉多余的底部留白
   document.body.classList.toggle("chat-page", page === "chat");
   $("#page-title").textContent = PAGE_TITLES[page] || page;
+  // 离开对话页：双栏的协同记录轮询要一起停掉，不然切到别的页面还在每 1.5 秒发请求
+  if (page !== "chat" && typeof duoStopPolling === "function") duoStopPolling();
   try {
     if (page === "dashboard") await loadDashboard();
+    if (page === "scans") await loadScans();
     if (page === "chat") await duoBoot();
     if (page === "chat") await loadAutoSettings();
     if (page === "assets") await loadAssetModules();
@@ -955,6 +958,7 @@ $("#kit-stop").addEventListener("click", async () => {
   } catch (error) { toast(error.message, "error"); }
 });
 $("#dash-new-scan").addEventListener("click", openNewScanModal);
+$("#scan-new")?.addEventListener("click", openNewScanModal);
 $("#dash-refresh").addEventListener("click", () => navigate("dashboard"));
 
 /* ---------------- scans ---------------- */
@@ -963,6 +967,11 @@ $("#dash-refresh").addEventListener("click", () => navigate("dashboard"));
 async function loadScans() {
   if (!$("#scan-table")) return;
   state.scans = await api("/api/scans");
+  const hint = $("#scan-hint");
+  if (hint) {
+    const active = state.scans.filter((scan) => ["queued", "running"].includes(scan.status)).length;
+    hint.textContent = `共 ${state.scans.length} 个作业${active ? ` · ${active} 个进行中` : ""}`;
+  }
   $("#scan-table").innerHTML = `
     <table><thead><tr><th>#</th><th>作业</th><th>方式 / 强度</th><th>目标</th><th>状态</th><th>进度</th><th>风险</th><th>创建时间</th><th></th></tr></thead>
     <tbody>
@@ -1068,7 +1077,8 @@ async function openScanDetail(scanId) {
     state.detail = detail;
     state.activeTab = "overview";
     renderScanDrawer();
-    startStream(scanId);
+    // 已经结束的任务不用再挂 SSE：以前照样挂着，服务端只会每 20 秒发一次心跳
+    if (["queued", "running"].includes(String(detail.status || ""))) startStream(scanId);
   } catch (error) { toast(error.message, "error"); }
 }
 
@@ -1357,7 +1367,10 @@ function renderFindingGroups(groups, keepOpen = null) {
 // 这一页自动跟着模型跑：每 2 秒对一次签名，没变就不动 DOM（展开的、滚到的位置都留着）。
 // 模型每归档一条，SSE 那边也会立刻触发一次刷新——这一拍只是兜底，
 // 保证「模型在工作、用户正开着这一页」时，新漏洞最多两秒就出现。
+// 内容连续几拍都没变（任务已经跑完）就放缓并停掉轮询，别在后台一直空发请求。
 const FINDINGS_POLL_MS = 2000;
+const FINDINGS_IDLE_MS = 10000;
+const FINDINGS_IDLE_LIMIT = 3;
 
 function findingsSignature(groups) {
   return groups
@@ -1367,6 +1380,7 @@ function findingsSignature(groups) {
 
 function startFindingsWatch() {
   stopFindingsWatch();
+  state.findingsIdle = 0;
   state.findingsTimer = setInterval(() => {
     if (state.page !== "findings" || document.hidden) return;
     loadFindings({ quiet: true }).catch(() => { /* 轮询失败不打扰：下一拍再试 */ });
@@ -1376,6 +1390,25 @@ function startFindingsWatch() {
 function stopFindingsWatch() {
   if (state.findingsTimer) clearInterval(state.findingsTimer);
   state.findingsTimer = null;
+}
+
+/* 空闲时把这一拍拉长：内容没变超过 3 拍就改成 10 秒一次，仍然没变就彻底停掉。
+   有新漏洞、切回页面或模型归档事件都会把它立刻恢复成 2 秒一拍的「活跃」状态。 */
+function findingsWatchIdle() {
+  if (!state.findingsTimer) return;
+  const idle = Number(state.findingsIdle || 0) + 1;
+  state.findingsIdle = idle;
+  if (idle >= FINDINGS_IDLE_LIMIT) {
+    stopFindingsWatch();
+    return;
+  }
+  if (idle === 1) {
+    clearInterval(state.findingsTimer);
+    state.findingsTimer = setInterval(() => {
+      if (state.page !== "findings" || document.hidden) return;
+      loadFindings({ quiet: true }).catch(() => { /* 下一拍再试 */ });
+    }, FINDINGS_IDLE_MS);
+  }
 }
 
 async function loadFindings(options = {}) {
@@ -1392,7 +1425,13 @@ async function loadFindings(options = {}) {
   if (options.quiet && signature === state.findingsSig) {
     const live = $("#finding-live");
     if (live) live.classList.add("beat");
+    findingsWatchIdle();
     return;
+  }
+  state.findingsIdle = 0;
+  // 有新内容（或首次加载）：轮询恢复成 2 秒一拍的活跃节奏
+  if (state.page === "findings" && (!state.findingsTimer || Number(state.findingsIdle || 0) >= FINDINGS_IDLE_LIMIT)) {
+    startFindingsWatch();
   }
   // 记下哪些站点展开着、哪几条漏洞展开着，重画之后原样还原
   const openDomains = new Set($$("#finding-table .domain-head.open").map((head) => head.closest("[data-domain-group]")?.dataset.domainGroup));
@@ -1514,7 +1553,10 @@ async function openFinding(findingId) {
 
 // 切回这个标签页时立刻补一次，不用等下一拍
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.page === "findings") loadFindings({ quiet: true }).catch(() => {});
+  if (!document.hidden && state.page === "findings") {
+    startFindingsWatch();
+    loadFindings({ quiet: true }).catch(() => {});
+  }
 });
 
 $("#finding-severity").addEventListener("change", () => loadFindings().catch((e) => toast(e.message, "error")));
@@ -3024,7 +3066,7 @@ function scheduleStreamPaint() {
   streamPaintTimer = setTimeout(() => {
     streamPaintTimer = 0;
     // 气泡还没建起来就补不了（第一条增量刚到）：那时才整块重画一次
-    if (!paintStreamingBubble()) renderChatMessages("bottom");
+    if (!paintStreamingBubble()) renderChatMessages(state.chatPinned !== false ? "bottom" : "");
   }, STREAM_PAINT_MS);
 }
 
@@ -3589,8 +3631,8 @@ function handleChatEvent(event) {
     }
     state.chatTyping = "继续下一步";
     state.chatTypingAt = Date.now();
-    // 关键突破这类节点：一定要让用户看见
-    if (isKey) {
+    // 关键突破这类节点：贴在底部看的人要立刻看见；用户自己往上翻着记录时别把他拽下来
+    if (isKey && state.chatPinned !== false) {
       anchor = "bottom";
       state.chatPinned = true;
     }
@@ -3606,9 +3648,11 @@ function handleChatEvent(event) {
     }
     state.chatTyping = "继续下一步";
     state.chatTypingAt = Date.now();
-    anchor = "bottom";
-    state.chatPinned = true;
-    if (state.page === "findings") loadFindings({ quiet: true }).catch(() => {});
+    if (state.chatPinned !== false) {
+      anchor = "bottom";
+      state.chatPinned = true;
+    }
+    if (state.page === "findings") { startFindingsWatch(); loadFindings({ quiet: true }).catch(() => {}); }
     if (state.page === "dashboard") loadDashboard().catch(() => {});
   } else if (event.type === "activity") {
     // 旧版本事件：痕迹已并入进展，忽略
@@ -3693,8 +3737,10 @@ function handleChatEvent(event) {
     // 只写「自动继续中」会让人以为它停了
     state.chatTyping = `自动继续中 · 第 ${event.round || 2} 轮已开始`;
     state.chatTypingAt = Date.now();
-    anchor = "bottom";
-    state.chatPinned = true;
+    if (state.chatPinned !== false) {
+      anchor = "bottom";
+      state.chatPinned = true;
+    }
   } else if (event.type === "auto_end") {
     // 自动继续停了：把原因说清楚，别让人以为卡住了
     finalizeStreaming();
@@ -3704,7 +3750,7 @@ function handleChatEvent(event) {
       content: `自动继续结束：${event.reason || "已完成"}（共 ${event.rounds || 1} 轮）`,
       level: "step",
     });
-    anchor = "bottom";
+    if (state.chatPinned !== false) anchor = "bottom";
   } else if (event.type === "stream_end") {
     // 后台这一批跑完了（收尾由 consumeChatStream 处理），不往对话里塞东西
   } else if (event.type === "done") {
@@ -3797,7 +3843,7 @@ async function followRun(sessionId, lastSeq, controller) {
     attempt += 1;
     state.chatTyping = `连接断了，正在重连（第 ${attempt} 次）· 后台还在跑`;
     state.chatTypingAt = Date.now();
-    renderChatMessages("bottom");
+    renderChatMessages(state.chatPinned !== false ? "bottom" : "");
     await new Promise((resolve) => setTimeout(resolve, Math.min(6000, 700 * attempt)));
     if (controller.signal.aborted) return { ok: false, lastSeq: seq };
     try {

@@ -109,7 +109,7 @@ check("chat：paintStreamingBubble 返回成败",
       "function paintStreamingBubble()" in app_src
       and "if (!bubble || !bubble.classList.contains(\"streaming\")) return false;" in app_src, "")
 check("chat：补不了时由调用方整块重画",
-      "if (!paintStreamingBubble()) renderChatMessages(\"bottom\");" in app_src, "")
+      "if (!paintStreamingBubble()) renderChatMessages(state.chatPinned !== false ? \"bottom\" : \"\");" in app_src, "")
 
 # ---------------- 5. 复位点一个都不能漏 ----------------
 # 换了会话、换了组、重新拉数据之后，指纹必须清空，

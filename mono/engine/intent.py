@@ -52,6 +52,15 @@ BROAD_HINTS: tuple[str, ...] = (
     "安全性", "安全评估", "评估", "重点看", "体检", "风险面", "攻击面",
 )
 
+# 用户明确只要一段文字、不让动手（「不要调用任何工具，只输出…」「只回答一句」）：
+# 这是问答，不是派活。以前句子里碰巧带「测试 / 安全」两个字就被判成整体评估，
+# 一句话提问也会被推去把能力清单逐项跑一遍。
+CHAT_ONLY_RE = re.compile(
+    r"(?:不要|不用|别|无需|禁止|不许)\s*(?:再)?\s*(?:调用|使用|动用|跑|执行)?\s*(?:任何)?\s*"
+    r"(?:工具|命令|脚本|扫描|测试|动手)"
+    r"|只\s*(?:输出|回答|回复|打印|列出|说一句|写一段)"
+)
+
 # 「测试 X 有没有漏洞」这类是非问句问的是整体：它要的是「这站安不安全」，
 # 不是某一条链。以前把「有没有」当交付物，结果整站评估被办成了找一条判断。
 GENERAL_VULN_RE = re.compile(
@@ -137,10 +146,16 @@ def classify(text: str) -> dict[str, Any]:
         "deliverable": "",
         "text": _trim(value, 400),
         "reason": "",
+        "chat_only": False,
     }
     if not value:
         return info
     lowered = value.lower()
+    # 明确说了「不要调用任何工具 / 只输出文字」：这是问答，不是派活
+    if CHAT_ONLY_RE.search(value):
+        info["reason"] = "用户只要文字答复、明确不让调用工具"
+        info["chat_only"] = True
+        return info
     deliverable = deliverable_of(value)
     sweep = [word for word in SWEEP_WORDS if word in value]
     target = target_of(value)

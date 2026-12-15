@@ -182,7 +182,7 @@ check("栏对象带组号，旧对象画不进新组", "pairId: duoPairId()," in
 check("刷新回到上次看的那一组", "duoSavedPair()" in js and "localStorage.setItem(\"duo.pair\"" in js
       and "const saved = duoSavedPair();" in js)
 check("连点两个组时旧请求作废", "const seq = (DUO.openSeq || 0) + 1;" in js and "if (seq !== DUO.openSeq) return;" in js)
-check("轮询晚到的结果不写进新组", "if (seqAt !== (DUO.openSeq || 0) || duoPairId() !== pairId) return;" in js)
+check("轮询晚到的结果不写进新组", "if (seqAt !== (DUO.openSeq || 0) || duoPairId() !== pairId)" in js and "staleGroup = true; return;" in js)
 check("记忆列表晚到也不往新组写", "if ((DUO.openSeq || 0) !== seqAt || duoPairId() !== pairAt) return;" in js)
 # 切组会断流（浏览器同站 6 条连接不能被攒满），但后台照跑：
 # 后端要能容忍没人订阅 30 分钟起，能力没验完是 6 小时；事件也在缓冲区里按 after 回放
@@ -241,7 +241,7 @@ check("同一时刻只给正在看的那一栏挂流",
       and js.count("duoAttach(") <= 6)
 check("切栏先断开上一条流", "if (k === want || !lane || !lane.ctrl) return;" in js)
 check("切回在跑的栏先补历史再挂流", "duoReload(want, true)" in js and "if (lane.running && !lane.ctrl)" in js)
-check("轮询不叠拍", "if (DUO.polling) return;" in js and "finally { DUO.polling = false; }" in js)
+check("轮询不叠拍", "if (DUO.polling) return;" in js and "DUO.polling = true;" in js and "finally {" in js and "DUO.polling = false;" in js)
 check("轮询与开组有超时，堵住时能自己退出来", "timeout: 8000" in js and "timeout: 12000" in js)
 check("全组下发也只给当前栏挂流", "if (key === DUO.tab) duoAttach(key)" in js)
 # 轮询每 1.5 秒跑一次。duoAttach 开头会把旧流 abort 掉重开，

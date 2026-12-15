@@ -1,11 +1,11 @@
 K7so 智能安全评估平台
 ====================
 
-版本           3.7.36
-前端构建号     f5b311316e
-打包时间       2026-12-15 18:06 (GMT+8)
+版本           3.7.37
+前端构建号     f160560829
+打包时间       2026-12-15 19:05 (GMT+8)
 
-本包包含的关键改动（3.7.26 – 3.7.36）
+本包包含的关键改动（3.7.26 – 3.7.37）
 ------------------------------------
 1. 修掉「工作一会就卡住、界面一直在跳但后台一件活都没干」：
    两栏页每 1.5 秒轮询一次状态，轮询里原来无条件去挂事件流，
@@ -146,6 +146,40 @@ K7so 智能安全评估平台
     均正常下发（POST /api/chat/sessions/2/messages 与 POST /api/chat/pairs/1/say 均 200），
     确认「输入域名」本身不会被当成整数校验拦截。
 
+27. ★ 任务完成后不再空转轮询、上翻记录不再被拽回底部（v3.7.37 主改动）：
+    两栏页原来无条件每 1.5 秒拉一次 /notes，任务结束、甚至切到别的页面也永远在拉；
+    每次拉到新记录又把记录区强制滚到底，用户往上翻一半就被拽回来，根本看不了前面的记录。
+    现在：
+      · 轮询只在「有栏在跑 / 刚下发宽限期内 / 这拍拿到新内容」时保持，
+        连续 2 拍没新内容且没有栏在跑就自动停；离开对话页、切回单栏页、删掉配对时立即停；
+      · 切到后台标签页不轮询，切回来再补一次；
+      · 两栏消息区补上滚动监听：离底部超过阈值就记为「未贴底」，
+        进度 / 重大发现 / 自动继续 / 收尾这些事件只在贴底时才自动滚动，不再强制把 pinned 设回 true；
+      · 记录区（左轨协同记录）同样遵守「用户上翻就不贴底」。
+    实测（无头 Chrome + 真模型）：任务结束后 9 秒内 /notes 请求 0 次；
+    流式输出期间把滚动条拉到顶，连续采样位置不动；离开对话页后轮询 0 次。
+
+28. ★ 漏洞页空闲时轮询自动降频并停下（v3.7.37）：
+    漏洞页原来每 2 秒拉一次 /api/findings/domains，内容不变也永不停止，关掉标签页才停。
+    现在查询结果指纹连续 3 次不变就停；仍停留在漏洞页、切回前台或有新发现时自动恢复；
+    进入空闲后先降到 10 秒一拍再停。实测停留在漏洞页空闲 22 秒只发 2 次请求。
+
+29. ★ 问答轮不再被拖进渗透流程、不再烧模型额度（v3.7.37）：
+    用户说「不要调用任何工具，只输出 40 行……」这类纯文字要求，因为句子里带了「测试」二字，
+    被意图分类判成「整体评估」，平台按能力台账自动继续连发几十轮，真去扫目标、归档漏洞。
+    现在：
+      · mono/engine/intent.py 新增 CHAT_ONLY_RE：明确不让动工具 / 只要文字答复 → kind="chat"；
+      · mono/engine/agent.py 识别 chat_turn：不按能力台账算预算、不摆台账、不推回台账；
+      · mono/api/chat.py 自动继续遇到 kind="chat" 直接收口，不发下一轮。
+    实测：单栏与双栏各发一次「不要调用任何工具，只输出 40 行……」，
+    均只回一轮文字、0 次工具调用、0 次自动继续。
+
+30. 补齐「渗透测试」页、已结束扫描不再挂事件流（v3.7.37）：
+    仪表盘「全部 →」和新建扫描后都会跳到「渗透测试」页，但 index.html 里根本没这个页面，
+    点进去整页空白。现在补上 #page-scans（作业列表 + 新建渗透测试 + 刷新），
+    navigate("scans") 会拉取作业列表，#scan-new 绑定新建弹窗；
+    打开详情时只有 queued / running 的作业才挂 /stream，已结束的作业不再占着长连接。
+
 这一版做过的实测（不是只看代码）
 --------------------------------
 - 真实模型调用：纯问答、带工具执行、两栏协同三条链路全部跑通并落库。
@@ -157,7 +191,12 @@ K7so 智能安全评估平台
   退避阶梯实测 1.2s → 4.8s → 5.0s（封顶）；同一份命令被拦后原样重发被本地拦下。
 - 界面刷新实测：无头 Chrome 数消息区的 innerHTML 赋值次数，
   一栏 60 秒内 21 次 → 4 次；单栏页只改「思考中…」那行字时重建 0 次。
-- 回归测试：29 组全部通过（含新增 SSE 事件投递、界面不再一直刷新）。
+- 回归测试：30 组全部通过（含新增 SSE 事件投递、界面不再一直刷新、完成后不空转与上翻不回弹）。
+- 无头 Chrome 全功能实测（v3.7.37）：登录 → 9 个页面逐个点开无 4xx / JS 报错；
+  资产模块新建 / 详情、渗透测试新建（真扫描 ts.chinee.com:8091 quick 12 秒完成）/ 详情、
+  K7so 工具上传 / 运行 / 删除、模型记忆新建 / 删除、模型能力 64 项渲染 / 保存、
+  API 中心连接器检测（真实出结果）、仪表盘「全部 →」进入渗透测试页、设置保存，共 60 项断言全部通过；
+  真模型单栏 + 双栏各跑一轮，滚动不被拽回、任务结束 / 离开页面无空转轮询。
 - 真实目标全流程实测（v3.7.35）：NCC 渠道 + 目标 http://ts.chinee.com:8091/，
   自动继续把 15 项能力全部验完（15/15，命中 5 项漏洞、归档 5 条，均带步骤与报文），
   过程中暴露并修掉上面 19–21 三条问题；全程无 JS 报错、无需人工确认。
@@ -168,7 +207,7 @@ K7so 智能安全评估平台
        python check_version.py
    最后一行直接给结论。
 1) 打开 mono/config.py，搜 APP_VERSION，应该是：
-       APP_VERSION = "3.7.36"
+       APP_VERSION = "3.7.37"
 2) 打开 mono/api/chat.py，应该能搜到（v3.7.34 合入的 SSE 修复）：
        queue.get_nowait()
        if repeat_rounds >= 2 and not ledger_open:
@@ -204,7 +243,7 @@ K7so 智能安全评估平台
        def _budget_of(
 12) 打开 mono/engine/agent.py，搜 MAX_LEDGER_PUSHES，应该是：
        MAX_LEDGER_PUSHES = 80
-13) 跑起来看页面：右上角应显示 v3.7.36。
+13) 跑起来看页面：右上角应显示 v3.7.37。
 15) 本版新加（v3.7.35），打开对应文件应能搜到：
        mono/engine/agent.py   def _rate_limit_error(
        mono/engine/agent.py   RATE_LIMIT_RETRY_WAIT = max(
@@ -219,5 +258,17 @@ K7so 智能安全评估平台
        mono/api/chat.py       def _brief_failure(
        mono/static/app.js     function requireId(
        mono/static/app.js     function humanizeApiError(
+17) 本版新加（v3.7.37），打开对应文件应能搜到：
+       mono/static/duo.js     function duoStopPolling(
+       mono/static/duo.js     DUO_POLL_IDLE_LIMIT
+       mono/static/duo.js     msgBox.dataset.pinBound
+       mono/static/duo.js     DUO.notesPinned
+       mono/static/app.js     function findingsWatchIdle(
+       mono/static/app.js     if (page !== "chat" && typeof duoStopPolling === "function") duoStopPolling();
+       mono/engine/intent.py  CHAT_ONLY_RE
+       mono/engine/agent.py   chat_turn = (not asking) and bool(plan.get("chat_only")) and not resume_note
+       mono/api/chat.py       if task_plan.get("chat_only"):
+       mono/static/index.html id="page-scans"
+       mono/static/app.js     if (["queued", "running"].includes(String(detail.status || ""))) startStream(scanId);
 14) 版本号与文件名对不上时，先删掉旧的解压目录再解压一次，
     不要覆盖解压到旧目录（旧文件会留在里面）。

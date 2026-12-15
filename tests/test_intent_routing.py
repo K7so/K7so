@@ -165,6 +165,9 @@ def test_classify() -> None:
         ("这个参数能不能注入", "focus"),
         # 只是让看一眼能不能打开：既不是整体评估，也不是要安全结论
         ("看一下 https://t.example/ 首页能不能打开", "chat"),
+        # 用户明确只要文字、不让动手：句子里带「测试」也不能被推去整体评估
+        ("不要调用任何工具，只输出 40 行：这是用于测试滚动显示的占位文字", "chat"),
+        ("只回答一句：收到。不要调用任何工具", "chat"),
     ]
     for text, want in cases:
         got = intent_engine.classify(text)["kind"]
@@ -352,7 +355,8 @@ def test_sources() -> None:
     check("自动继续按意图分流", "intent_engine.classify(intent_engine.session_task_text(" in chat_src)
     check("定向任务有接龙上限", "FOCUS_MAX_ROUNDS" in chat_src)
     check("定向任务接龙不拐去清单", "intent_engine.focus_continue(task_plan)" in chat_src)
-    check("定向任务不按台账算预算", "if asking or focused:" in agent_src)
+    check("定向任务不按台账算预算", "if asking or focused or chat_turn:" in agent_src)
+    check("问答轮不按能力台账收尾", "ledger_gate = bool(coverage.selected_keys()) and not focused and not chat_turn" in agent_src)
     check("定向任务不贴台账横幅", "if testing_task and not asking and not focused:" in agent_src)
     check("规则 30 按交办类型分档", "定向交付**（用户点名要某一件东西" in agent_src)
     check("清单外为点名对象开口子", "用户点名的那一个对象是例外" in agent_src)

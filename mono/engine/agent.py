@@ -5789,12 +5789,15 @@ async def _run_agent(
     task_text = intent_engine.session_task_text(session_id) or user_text
     plan = intent_engine.classify(task_text)
     focused = (not asking) and plan["kind"] == "focus"
+    # 问答轮：用户这句话只是要一段文字（「不要调用任何工具，只输出…」「只回答一句」），
+    # 不按渗透任务推着跑，也不拿能力台账卡它收尾。
+    chat_turn = (not asking) and bool(plan.get("chat_only")) and not resume_note
     # 这句话是不是「去做一次渗透测试」：决定收尾时要不要按「没验够」把它推回去。
     # 认不出来的典型就是「继续测 xxx」这类催办话术——关键词表里已经补上，
     # 但不能再放宽到「句子里有 URL 就算」（用户让「看一下首页能不能打开」不能被按渗透测试推回）。
-    testing_task = assessment_task(user_text) or bool(resume_note) or focused
-    # 台账只管整体测试：定向任务交付的是那件东西，不按「还差几项」判收尾
-    ledger_gate = bool(coverage.selected_keys()) and not focused
+    testing_task = (assessment_task(user_text) or bool(resume_note) or focused) and not chat_turn
+    # 台账只管整体测试：定向/问答不按「还差几项」判收尾
+    ledger_gate = bool(coverage.selected_keys()) and not focused and not chat_turn
     messages: list[dict[str, Any]] = [
         # 自动渗透开着时，系统提示末尾追加一段「覆盖第 8 条」的口径：
         # 第 8 条写死了「清单之外一律不测」，只在开关关闭时才算数
@@ -5818,8 +5821,8 @@ async def _run_agent(
     # 这一段是「读懂指令」的落点——后面所有规矩都以它为准，模型不用再猜
     if not asking and plan["kind"] in ("focus", "sweep"):
         messages.append({"role": "system", "content": intent_engine.task_block(plan)})
-    # 能力覆盖台账：只有「整体测试」才摆出来。定向任务摆台账，等于请它去凑清单
-    if not asking and not focused:
+    # 能力覆盖台账：只有「整体测试」才摆出来。定向任务/问答摆台账，等于请它去凑清单
+    if not asking and not focused and not chat_turn:
         messages.append(
             {"role": "system", "content": COVERAGE_CONTEXT.format(line=coverage.summary_line(session_id))}
         )
@@ -5950,8 +5953,8 @@ async def _run_agent(
 
         平台用它决定「这一轮给多少步、跑到多久」：台账没满就不许按固定预算收口。
         """
-        if asking or focused:
-            # 定向任务不按台账算预算：给它「还剩几项」的钱，等于请它去凑清单
+        if asking or focused or chat_turn:
+            # 定向任务/问答不按台账算预算：给它「还剩几项」的钱，等于请它去凑清单
             return 0
         try:
             if not coverage.selected_keys():
@@ -5996,6 +5999,9 @@ async def _run_agent(
         用户定死的规矩：能力台账没满就不能收口——这一条不看推回次数，推到有结论为止。
         """
         nonlocal breadth_pushed, focus_pushes
+        # 问答轮：用户只要一段文字，答完就算完，不按「测没测够」推回去
+        if chat_turn:
+            return ""
         # 定向任务：判的是「那件东西交出来没有」，不是「清单凑满没有」
         if focused:
             return focus_gap(conclusion)

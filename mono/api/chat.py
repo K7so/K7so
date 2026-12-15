@@ -1010,6 +1010,11 @@ async def _auto_loop(
             yield _auto_end(session_id, reason, round_index)
             return
         retried = 0
+        # 这一栏办的是问答（用户只要一段文字、不让动手）：答完就收口，
+        # 不再一节节替他发「继续」，也不拿能力台账把问答拖回渗透清单。
+        task_plan = intent_engine.classify(intent_engine.session_task_text(session_id))
+        if task_plan.get("chat_only"):
+            return
         if auto_stopped(session_id):
             yield _auto_end(session_id, "你点了停止，自动继续已关掉", round_index)
             return
@@ -1052,10 +1057,10 @@ async def _auto_loop(
         # 这一栏被交办的到底是「整体测一遍」还是「只要某一件东西」：
         # 定向任务不拿台账当收手/接龙的条件，否则用户点名要一个接口的漏洞链，
         # 平台也会一轮轮按清单往下推——就是他抱怨的「不听话，跑死流程」
-        task_plan = intent_engine.classify(intent_engine.session_task_text(session_id))
         focused = task_plan["kind"] == "focus"
         ledger_open = (
-            bool(summary_now["selected"]) and summary_now["pending"] > 0 and not focused
+            bool(summary_now["selected"]) and summary_now["pending"] > 0
+            and not focused and not task_plan.get("chat_only")
         )
         cap = _idle_cap(ledger_open)
         idle = 0 if moved else idle + 1

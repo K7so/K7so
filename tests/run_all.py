@@ -42,6 +42,7 @@ CASES = [
     ("模型记忆空间", "tests/test_memory_spaces.py"),
     ("界面不再一直刷新", "tests/test_refresh_guard.py"),
     ("参数校验与宽松数字入参", "tests/test_lenient_inputs.py"),
+    ("完成后不空转与上翻不回弹", "tests/test_quiet_chat.py"),
 ]
 
 
