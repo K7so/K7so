@@ -21,7 +21,7 @@ OUT_DIR = Path(r"C:\Users\Administrator\Desktop\work")
 # 不进包的东西
 SKIP_DIRS = {
     ".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache",
-    "data", "node_modules", ".idea", ".vscode",
+    "data", "node_modules", ".idea", ".vscode", ".mono_tmp",
 }
 SKIP_FILES = {
     ".DS_Store", "Thumbs.db", ".gitignore", "pack.py",

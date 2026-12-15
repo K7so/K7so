@@ -6,7 +6,7 @@
 1) 读出 mono/config.py 里的 APP_VERSION；
 2) 按 mono/main.py 同样的算法（四个静态文件内容 md5 取前 10 位）现算构建号；
 3) 检查关键标记是否都在、旧版残留是否已清掉；
-4) 给出结论：这份源码是不是 v3.7.34。
+4) 给出结论：这份源码是不是 v3.7.35。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.34"
+EXPECTED_VERSION = "3.7.35"
 EXPECTED_BUILD = "9c2c900304"
 
 MARKS = [
@@ -57,6 +57,12 @@ MARKS = [
     ("台账没测完不刹车", "mono/api/chat.py", "if repeat_rounds >= 2 and not ledger_open:"),
     ("台账未满时平台代拍板", "mono/engine/agent.py", "autonomy_granted(session_id) or _pending_left() > 0"),
     ("思考秒数文案", "mono/static/app.js", "· 思考${sec}s"),
+    ("429 限流识别", "mono/engine/agent.py", "def _rate_limit_error("),
+    ("限流退避等待", "mono/engine/agent.py", "RATE_LIMIT_RETRY_WAIT = max("),
+    ("自动继续按限流长等", "mono/api/chat.py", "RATE_LIMIT_RETRY_WAIT if _rate_limit_error(failed_text)"),
+    ("json.dump 不误判敏感文件", "mono/engine/agent.py", 'item.lstrip("([{").rstrip(")]}")'),
+    ("缺库替代写法提示", "mono/engine/agent.py", "def script_import_hint("),
+    ("工具描述如实说明缺 requests", "mono/engine/agent.py", "没有 requests/bs4/lxml"),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
@@ -116,7 +122,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.34，合并版：界面不再每秒重建消息区 + 命令出口限速 + SSE/台账修复）" if verdict
+    print("结论：这份源码是新的（v3.7.35：429 限流退避 + 敏感确认误报修复 + 脚本缺库提示）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 

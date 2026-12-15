@@ -15,6 +15,7 @@ env/
 __pycache__/
 *.py[cod]
 *.egg-info/
+.mono_tmp/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

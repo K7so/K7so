@@ -24,6 +24,8 @@ from ..engine.agent import (
     clear_auto_stop,
     clear_auto_stops,
     confirm_label,
+    RATE_LIMIT_RETRY_WAIT,
+    _rate_limit_error,
     current_domain,
     declare_targets,
     domains_of,
@@ -903,6 +905,7 @@ async def _auto_loop(
         before = _activity(session_id)
         cancelled = False
         failed = False
+        failed_text = ""
         # 这一轮到底动了几次手：由引擎回填，比只在库里找痕迹可靠
         # （有些工具不落审计，只看库会把「刚测完一轮」误判成空转）
         stats: dict[str, Any] = {
@@ -927,6 +930,7 @@ async def _auto_loop(
                     cancelled = True
                 elif kind == "error":
                     failed = True
+                    failed_text = str(event.get("message") or event.get("content") or "")
                 elif kind == "progress":
                     # 双模型协同时，把每一步落到共享目录的进度文件里：
                     # 同伴下一轮就能读到，不用互相问「你做到哪了」
@@ -971,12 +975,13 @@ async def _auto_loop(
             if retried < AUTO_RETRY_LIMIT:
                 retried += 1
                 round_index -= 1  # 重试不算新的一轮
+                wait = RATE_LIMIT_RETRY_WAIT if _rate_limit_error(failed_text) else AUTO_RETRY_DELAY
                 yield {
                     "type": "status",
                     "message": f"这一轮模型接口报错，正在第 {retried} 次重试（不算新一轮）…",
                 }
                 note = "【平台提示】上一轮模型请求失败，请从中断处继续，不要重复已经完成的工作。"
-                await asyncio.sleep(AUTO_RETRY_DELAY)
+                await asyncio.sleep(wait)
                 continue
             yield _auto_end(session_id, "模型接口连续报错，自动继续先停下；重新发一句话就能接着跑", round_index)
             return

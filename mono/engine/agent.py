@@ -1227,7 +1227,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "run_python",
             "description": (
-                "运行一段 Python 代码并返回输出与 traceback（用平台自带解释器，requests/httpx 可用）。"
+                "运行一段 Python 代码并返回输出与 traceback（用平台自带解释器：标准库 + httpx 可用，没有 requests/bs4/lxml）。"
                 "适合解析 JS、批量拼接口、算签名、处理大文件：比 shell 拼字符串稳。"
                 "脚本里若发 HTTP 请求，平台同样按目标主机限速，并识别输出是不是 WAF 拦截页。"
             ),
@@ -3396,6 +3396,41 @@ SCRIPT_HTTP_HINT = (
 SCRIPT_HTTP_WORDS = ("curl", "wget", "requests.", "httpx.", "urllib", "http://", "https://")
 
 
+MISSING_MODULE_HINTS = {
+    "requests": "改用 httpx（import httpx; r = httpx.get(url, headers=..., timeout=15)）或标准库 urllib.request",
+    "urllib3": "直接用 httpx（自带连接池与重试）或标准库 urllib.request",
+    "bs4": "改用标准库 html.parser（from html.parser import HTMLParser）或 re 解析",
+    "lxml": "改用标准库 html.parser 或 re 解析",
+    "aiohttp": "改用 httpx（同步 httpx.Client 或异步 httpx.AsyncClient）",
+}
+
+
+def script_import_hint(result: dict) -> str:
+    """脚本因为 import 了环境里没装的库而挂：直接把替代写法说清楚，别让它原样重试。
+
+    实测（v3.7.34 跑 NCC 流程）模型照着工具描述写了 `import requests`，退出码 1，
+    只拿到一句「看 stderr 的 traceback」，于是又原样写好几次才换成 httpx——每轮白烧一次调用。
+    """
+    if not isinstance(result, dict) or result.get("ok") is not False:
+        return ""
+    if result.get("exit_code") in (0, None):
+        return ""
+    blob = f"{result.get('stderr') or ''}\n{result.get('stdout') or ''}"
+    match = re.search(r"ModuleNotFoundError: No module named ['\"]([^'\"]+)['\"]", blob)
+    if not match:
+        return ""
+    name = match.group(1).strip()
+    top = name.split(".")[0]
+    how = MISSING_MODULE_HINTS.get(
+        top,
+        "换成标准库或 httpx 实现，或者改用 run_shell 调系统命令行工具",
+    )
+    return (
+        f"平台解释器没有安装 `{name}`（环境里只有标准库 + httpx 等少量依赖），"
+        f"脚本没跑起来不是目标的问题。{how}，改完再执行，不要原样重跑。"
+    )
+
+
 def script_http_hint(result: dict, source: str) -> str:
     """命令/脚本里发了 HTTP 又失败了，就给模型一句「换写法再试」的提示。"""
     if not isinstance(result, dict):
@@ -3443,7 +3478,7 @@ def _tool_run_python(args: dict, username: str) -> dict:
     result["cwd"] = str(cwd)
     first_line = code.strip().splitlines()[0][:120] if code.strip() else ""
     audit(username, "python_run", f"AI 运行脚本：{first_line}（退出码 {result.get('exit_code', '-')}）")
-    hint = script_http_hint(result, code)
+    hint = script_import_hint(result) or script_http_hint(result, code)
     if hint:
         result = {**result, "retry_hint": hint}
     return result
@@ -4013,6 +4048,34 @@ TRANSIENT_HINTS = (
 
 HARD_ERROR_HINTS = ("http 400", "http 401", "http 403", "http 404", "http 422", "invalid api key", "unauthorized")
 
+# 上游限流的典型措辞：429 / rate_limit_error / RATE-US / RPM / QPM 等
+RATE_LIMIT_HINTS = (
+    "429",
+    "rate_limit",
+    "rate limit",
+    "rate-limit",
+    "too many requests",
+    "rate-us",
+    "rpm",
+    "qpm",
+    "限流",
+    "频率",
+)
+
+
+def _rate_limit_error(message: str) -> bool:
+    """上游限流（429 / RPM / QPS 超限）。
+
+    它和偶发 5xx 不是一回事：立刻再打几乎必然还是 429，每重试一次还在继续消耗配额，
+    把「等一会儿就恢复」拖成更久。识别出来是为了换成更长的等待，而不是 1.5 秒就撞一次。
+    """
+    text = str(message or "").lower()
+    return any(hint in text for hint in RATE_LIMIT_HINTS)
+
+
+# 限流后等多久再重试（秒）：默认 20 秒；可用 K7so_RATE_LIMIT_WAIT 覆盖
+RATE_LIMIT_RETRY_WAIT = max(3.0, float(env("RATE_LIMIT_WAIT", "20") or 20))
+
 
 def _hard_error(message: str) -> bool:
     """鉴权或请求格式错误：重试与降级都不会成功，直接告诉用户。"""
@@ -4135,11 +4198,20 @@ def _sensitive_paths(command: str) -> list[str]:
     脚本里的 `json.dumps`、`token/localStorage`、`https://x/api` 这类代码/URL 片段
     只因为里面带了个关键字就被当成凭据文件，会让正常的测试每写一次脚本就弹一次确认，
     所以先按「最后一段是不是文件名」筛一遍。
+
+    注意分隔符里**不能带圆括号**：以前按 `()` 一起切，`json.dump(...)` 会被切出一个
+    孤零零的 `json.dump` 片段，末尾的 `.dump` 正好命中备份文件特征，又弹一次
+    「读取敏感文件」确认（实测一次爬取脚本就这么被拦了）。圆括号留到片段里，
+    `_pathish` 里的 CODEISH_HINTS 自然把这种调用排掉；而 `(cat .env)` 这种写法
+    把两端的括号 strip 掉之后仍然认得出来。
     """
     text = str(command or "")
     found: list[str] = []
-    for token in re.split(r"[\s\"'`|;&()<>=]+", text):
+    for token in re.split(r"[\s\"'`|;&<>=]+", text):
+        # 只剥掉两端的包裹符号；不能把中间的开括号也一路 strip 掉，
+        # 否则 `json.dump({}, f)` 会被剥成 `json.dump` 再命中 `.dump`。
         item = token.strip().strip(",;:")
+        item = item.lstrip("([{").rstrip(")]}").strip(",;:")
         if not _pathish(item):
             continue
         if _looks_sensitive(item):
@@ -5636,8 +5708,17 @@ async def _model_turn(
             yield ("status", f"该模型不支持 {max_tokens} 的输出长度，按 {tokens} 重新请求…")
             continue
         if attempt == 0 and not text and _transient_error(last_error):
-            yield ("status", "上游临时故障，正在自动重试…")
-            await asyncio.sleep(1.5)
+            # 上游限流（429/RPM）不能跟 5xx 一个等法：1.5 秒后再打几乎必然还是 429，
+            # 而且每次重试都在继续消耗配额。限流时多等一会儿、多给一次机会。
+            if _rate_limit_error(last_error):
+                yield (
+                    "status",
+                    f"上游限流（429），等 {int(RATE_LIMIT_RETRY_WAIT)} 秒后自动重试…",
+                )
+                await asyncio.sleep(RATE_LIMIT_RETRY_WAIT)
+            else:
+                yield ("status", "上游临时故障，正在自动重试…")
+                await asyncio.sleep(1.5)
             continue
         yield ("error", last_error or "模型没有返回内容")
         return

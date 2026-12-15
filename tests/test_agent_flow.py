@@ -301,6 +301,10 @@ def test_mask_helpers() -> None:
     check("普通内容不误报", not agent.sensitive_kinds({"content": "hello world"}))
     # 脚本里写 json.dumps 不该被当成 .dump 备份文件，否则每写一次脚本就弹一次「凭据」确认
     check("json.dumps 不算敏感文件", not agent._looks_sensitive("json.dumps"), "json.dumps")
+    # json.dump(...) 同样不能按括号切出 `json.dump` 命中 `.dump`（实测爬取脚本被误拦）
+    check("json.dump 调用不算敏感文件", not agent._sensitive_paths("json.dump(data, open('a.json', 'w'))"))
+    check("json.dump 不触发确认", not agent._self_sensitive_hit("import json\njson.dump({}, f)"))
+    check("带括号的 (cat .env) 仍识别", agent._sensitive_paths("(cat .env)") == [".env"])
     check("真的备份文件仍算敏感", agent._looks_sensitive("db.dump") and agent._looks_sensitive("backup.sql"))
     check(".env 仍算敏感", agent._looks_sensitive("app/.env") and agent._looks_sensitive(".env.local"))
 
@@ -2702,6 +2706,37 @@ def test_output_budget() -> None:
     )
     check("鉴权错误不当成参数问题", not agent._token_limit_error("HTTP 401: invalid api key"))
     check("普通网络错误不当成参数问题", not agent._token_limit_error("请求异常: ConnectError"))
+    check("识别 429 限流", agent._rate_limit_error("模型调用失败：HTTP 429: rate_limit_exceeded"))
+    check("识别 RPM 限流文案", agent._rate_limit_error("RATE-US:cyber-model-1 rate_limit_error"))
+    check("502 不算限流", not agent._rate_limit_error("请求异常: ProxyError: 502 Bad Gateway"))
+    check("限流重试等待比普通故障长", agent.RATE_LIMIT_RETRY_WAIT >= 10, str(agent.RATE_LIMIT_RETRY_WAIT))
+    # 工具描述说 requests 可用，实际环境只有 httpx：模型每次照写都白挂一轮
+    desc = next(
+        (t["function"]["description"] for t in agent.TOOL_SPECS if t["function"]["name"] == "run_python"),
+        "",
+    )
+    check("run_python 描述如实说明没有 requests", "没有 requests" in desc and "httpx 可用" in desc, desc)
+    missing = {
+        "ok": False,
+        "exit_code": 1,
+        "stderr": 'Traceback (most recent call last):\n  File "x.py", line 1, in <module>\n    import requests\nModuleNotFoundError: No module named \'requests\'\n',
+    }
+    hint = agent.script_import_hint(missing)
+    check("缺 requests 时提示改用 httpx", "httpx" in hint and "requests" in hint, hint)
+    check(
+        "缺 bs4 时提示改用标准库",
+        "html.parser" in agent.script_import_hint({**missing, "stderr": "ModuleNotFoundError: No module named 'bs4'"}),
+    )
+    check("脚本正常不提示缺库", agent.script_import_hint({"ok": True, "exit_code": 0, "stderr": ""}) == "")
+    check(
+        "别的报错不冒充缺库",
+        agent.script_import_hint({**missing, "stderr": "NameError: name 'x' is not defined"}) == "",
+    )
+    check(
+        "缺库提示优先于泛泛的换写法提示",
+        agent.script_import_hint(missing) != ""
+        and agent.script_http_hint(missing, "import requests\nrequests.get('http://a.test')") != "",
+    )
 
 
 async def test_irreversible_write_blocked() -> None:

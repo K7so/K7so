@@ -1,11 +1,11 @@
 K7so 智能安全评估平台
 ====================
 
-版本           3.7.34
+版本           3.7.35
 前端构建号     9c2c900304
-打包时间       2026-12-15 16:00 (GMT+8)
+打包时间       2026-12-15 17:10 (GMT+8)
 
-本包包含的关键改动（3.7.25 – 3.7.34）
+本包包含的关键改动（3.7.25 – 3.7.35）
 ------------------------------------
 1. 修掉「工作一会就卡住、界面一直在跳但后台一件活都没干」：
    两栏页每 1.5 秒轮询一次状态，轮询里原来无条件去挂事件流，
@@ -93,6 +93,36 @@ K7so 智能安全评估平台
 
 18. 思考耗时文案改成「思考 Ns」（与两栏页一致）。
 
+19. ★ 上游 429 限流不再被当成「连续报错」草草收工（v3.7.35）：
+    实测 NCC 渠道（cyber-model-1）每分钟限流一次，返回 HTTP 429 / rate_limit_error /
+    RATE-US:cyber-model-1。以前模型调用只等 1.5 秒重试一次、自动继续也只重试一次，
+    第二次仍 429 就直接 auto_end，会话停在半路（日志里「自动继续结束：模型接口连续报错」）。
+    现在识别限流文案后单独处理：
+      · 模型调用层等 RATE_LIMIT_WAIT 秒（默认 20，可配）再重试，并提示「上游限流（429），等 N 秒后自动重试…」；
+      · 自动继续层的失败重试也按限流用同一条长等待，不再 3 秒就撞回去；
+      · 普通 502 / 超时仍走原来的短等待，不拖慢。
+    实测：重启后日志出现「上游限流（429），等 20 秒后自动重试…」，20 秒后正常续跑，
+    整轮 15 项能力最终全部验完。
+
+20. ★ 写脚本再也不会被误弹「读取敏感文件」确认（v3.7.35）：
+    敏感路径拆分时把圆括号也当成了分隔符，`json.dump(...)` 被切成孤零零的 `json.dump`，
+    末尾 `.dump` 正好命中备份文件特征 —— 模型每写一次带 json.dump 的脚本就弹一次确认、
+    自动继续被挂起等用户点。现在圆括号留在片段里，由 _pathish 的代码特征自然排掉；
+    `(cat .env)` 这种写法去掉两端括号后照样认得出来。
+
+21. ★ run_python 工具描述如实说明环境（v3.7.35）：
+    描述原来写着「requests/httpx 可用」，实际环境只装了标准库 + httpx，
+    模型照描述写 `import requests` 每次都 ModuleNotFoundError、退出码 1，
+    只拿到一句泛泛的「看 stderr 的 traceback」，白白多烧一轮。
+    现在描述写明「标准库 + httpx 可用，没有 requests/bs4/lxml」；脚本缺库时
+    返回 retry_hint 直接给出替代写法（requests→httpx/urllib.request、bs4→html.parser 等）。
+
+22. 两处收尾验证：15/15 能力全部有结论后最终报告正常生成；
+    服务重启后自动接续（resume_interrupted）照常接着跑；停止按钮能干净中止自动继续。
+
+23. 打包排除 run_python 的临时目录 .mono_tmp（以前靠脚本自己删干净，万一正在跑脚本时打包会把半截脚本带进去）；
+    .gitignore 同步忽略。
+
 这一版做过的实测（不是只看代码）
 --------------------------------
 - 真实模型调用：纯问答、带工具执行、两栏协同三条链路全部跑通并落库。
@@ -105,6 +135,9 @@ K7so 智能安全评估平台
 - 界面刷新实测：无头 Chrome 数消息区的 innerHTML 赋值次数，
   一栏 60 秒内 21 次 → 4 次；单栏页只改「思考中…」那行字时重建 0 次。
 - 回归测试：29 组全部通过（含新增 SSE 事件投递、界面不再一直刷新）。
+- 真实目标全流程实测（v3.7.35）：NCC 渠道 + 目标 http://ts.chinee.com:8091/，
+  自动继续把 15 项能力全部验完（15/15，命中 5 项漏洞、归档 5 条，均带步骤与报文），
+  过程中暴露并修掉上面 19–21 三条问题；全程无 JS 报错、无需人工确认。
 
 怎么确认手里的源码是不是这一版
 ------------------------------
@@ -112,7 +145,7 @@ K7so 智能安全评估平台
        python check_version.py
    最后一行直接给结论。
 1) 打开 mono/config.py，搜 APP_VERSION，应该是：
-       APP_VERSION = "3.7.34"
+       APP_VERSION = "3.7.35"
 2) 打开 mono/api/chat.py，应该能搜到（v3.7.34 合入的 SSE 修复）：
        queue.get_nowait()
        if repeat_rounds >= 2 and not ledger_open:
@@ -148,6 +181,13 @@ K7so 智能安全评估平台
        def _budget_of(
 12) 打开 mono/engine/agent.py，搜 MAX_LEDGER_PUSHES，应该是：
        MAX_LEDGER_PUSHES = 80
-13) 跑起来看页面：右上角应显示 v3.7.34。
+13) 跑起来看页面：右上角应显示 v3.7.35。
+15) 本版新加（v3.7.35），打开对应文件应能搜到：
+       mono/engine/agent.py   def _rate_limit_error(
+       mono/engine/agent.py   RATE_LIMIT_RETRY_WAIT = max(
+       mono/api/chat.py       RATE_LIMIT_RETRY_WAIT if _rate_limit_error(failed_text)
+       mono/engine/agent.py   item.lstrip("([{").rstrip(")]}")
+       mono/engine/agent.py   def script_import_hint(
+       mono/engine/agent.py   没有 requests/bs4/lxml
 14) 版本号与文件名对不上时，先删掉旧的解压目录再解压一次，
     不要覆盖解压到旧目录（旧文件会留在里面）。
