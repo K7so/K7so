@@ -4,11 +4,12 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from ..db import audit, db
 from ..netutil import host_of
 from .deps import get_current_user
+from .lenient import soft_ints
 
 router = APIRouter(prefix="/api/findings", tags=["findings"])
 
@@ -23,6 +24,11 @@ class StatusIn(BaseModel):
 class DeleteIn(BaseModel):
     # 批量删除的上限：一次删几百条是清数据，不是整理结果
     ids: list[int] = []
+
+    @field_validator("ids", mode="before")
+    @classmethod
+    def _ids_as_ints(cls, value):
+        return soft_ints(value)
 
 
 @router.get("")

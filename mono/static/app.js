@@ -189,6 +189,34 @@ function toast(message, type = "") {
   toastTimer = setTimeout(() => { el.className = "toast"; }, 3800);
 }
 
+// 旧版后端 / 极少数没被统一处理的 422 会把 Pydantic 英文原文带回来：
+//   Input should be a valid integer, unable to parse string as an integer
+// 这里再兜底翻一次中文，别让英文直接甩到界面上。
+function humanizeApiError(raw) {
+  const text = String(raw == null ? "" : raw).trim();
+  if (!text) return "";
+  if (/Input should be a valid integer|unable to parse string as an integer|int_parsing/i.test(text)) {
+    return "这一项需要填数字（编号 / 数量只收整数），不能填域名或文字。刷新页面后重试；要测的目标请写在对话输入框或目标文本框里。";
+  }
+  if (/Input should be a valid (number|float)|float_parsing/i.test(text)) {
+    return "这一项需要填数字（可以带小数），检查一下再试。";
+  }
+  if (/Input should be a valid (string|boolean|list|dict)|Field required/i.test(text)) {
+    return "请求参数格式不对，刷新页面后再试一次。";
+  }
+  return text;
+}
+
+// 拼进 URL 的编号必须是正整数：空值 / undefined / NaN / 误填的文字一律拦在本地，
+// 不再把 "NaN"、"example.com" 发给后端换回一句 422。
+function requireId(value, label = "编号") {
+  const num = Number(value);
+  if (!Number.isInteger(num) || num <= 0) {
+    throw new Error(`${label}无效（当前是「${value === undefined || value === null ? "空" : String(value).slice(0, 20)}」），刷新页面后重试`);
+  }
+  return num;
+}
+
 async function api(url, options = {}) {
   const opts = { credentials: "same-origin", ...options };
   // 可选超时：轮询、切组这类请求万一卡在连接队列里，不能让界面一直干等。
@@ -232,7 +260,8 @@ async function api(url, options = {}) {
   if (!res.ok) {
     let message = data && data.detail;
     if (Array.isArray(message)) message = message.map((item) => item.msg || JSON.stringify(item)).join("；");
-    throw new Error(message || `HTTP ${res.status}`);
+    if (message && typeof message === "object") message = JSON.stringify(message);
+    throw new Error(humanizeApiError(message) || `HTTP ${res.status}`);
   }
   return data;
 }
@@ -638,6 +667,7 @@ async function collectModule(moduleId, btn = null) {
 }
 
 async function openModuleDetail(moduleId) {
+  moduleId = requireId(moduleId, "资产模块编号");
   const overlay = openModal({
     title: "资产明细",
     wide: true,
@@ -736,7 +766,9 @@ async function openCompareModal() {
   $("#c-close", overlay).addEventListener("click", () => overlay.remove());
   $("#c-run", overlay).addEventListener("click", async () => {
     try {
-      const result = await api(`/api/asset-modules/compare?left=${left.value}&right=${right.value}`);
+      const leftId = requireId(left.value, "左边模块");
+      const rightId = requireId(right.value, "右边模块");
+      const result = await api(`/api/asset-modules/compare?left=${leftId}&right=${rightId}`);
       const added = result.sample_added || [];
       $("#c-result", overlay).innerHTML = `
         <div class="compare-summary">
@@ -839,6 +871,7 @@ function renderKitRun(kitName, run) {
 }
 
 async function runKit(kitId) {
+  kitId = requireId(kitId, "工具编号");
   const kit = (state.kits || []).find((item) => item.id === kitId);
   try {
     const result = await api(`/api/kits/${kitId}/run`, { method: "POST" });
@@ -1030,6 +1063,7 @@ async function openNewScanModal() {
 
 async function openScanDetail(scanId) {
   try {
+    scanId = requireId(scanId, "测试任务编号");
     const detail = await api(`/api/scans/${scanId}`);
     state.detail = detail;
     state.activeTab = "overview";
@@ -1404,6 +1438,7 @@ async function loadFindings(options = {}) {
 
 // 删一条：只删这条记录，会话、扫描、资产、能力台账都不动——等于「这条结论不算数」
 async function deleteFinding(findingId, title = "") {
+  findingId = requireId(findingId, "漏洞编号");
   const label = title ? `「${title}」` : `#${findingId}`;
   if (!confirm(`删除漏洞 ${label}？\n\n只删这一条记录；会话、扫描、资产都不动，报告里也不会再出现。`)) return false;
   await api(`/api/findings/${findingId}`, { method: "DELETE" });
@@ -1435,6 +1470,7 @@ document.addEventListener("click", (event) => {
 });
 
 async function openFinding(findingId) {
+  findingId = requireId(findingId, "漏洞编号");
   try {
     const finding = await api(`/api/findings/${findingId}`);
     const owner = finding.scan_id ? (finding.scan_name || `测试 #${finding.scan_id}`) : "AI 对话归档";
@@ -2327,6 +2363,9 @@ function friendlyChatError(raw) {
   const text = String(raw || "").trim();
   const has = (re) => re.test(text);
   if (!text) return "这轮没拿到结果，再发一次我重新处理。";
+  if (has(/Input should be a valid integer|unable to parse string|int_parsing/i)) {
+    return "这一轮没发出去：请求里有个编号被当成了文字（多半是页面状态过期了）。刷新页面后再发一次就行。";
+  }
   if (has(/Failed to fetch|NetworkError|Load failed|network error/i)) {
     return "没连上服务，确认本地平台还在运行（start.bat 的窗口没关），然后再发一次。";
   }
@@ -3372,6 +3411,7 @@ async function loadChat() {
 async function openChatSession(sessionId) {
   // 单模型会话走原来的布局；双模型那一套交给 duo.js
   if (typeof duoShowSingle === "function") duoShowSingle();
+  sessionId = requireId(sessionId, "会话编号");
   // 切会话就等于离开上一件事：先把还在跑的那一轮真正停掉，再切过去
   if (state.chatBusy && Number(sessionId) !== state.chatSessionId) haltCurrentRun();
   clearChatSelection();
@@ -3707,9 +3747,13 @@ async function consumeChatStream(response, signal, startSeq = 0) {
     let detail = `HTTP ${response.status}`;
     try {
       const data = await response.json();
-      if (data && data.detail) detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+      if (data && data.detail) {
+        detail = typeof data.detail === "string"
+          ? data.detail
+          : Array.isArray(data.detail) ? data.detail.map((item) => item.msg || JSON.stringify(item)).join("；") : JSON.stringify(data.detail);
+      }
     } catch (err) { /* 保留默认提示 */ }
-    throw new Error(detail);
+    throw new Error(humanizeApiError(detail) || detail);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8");

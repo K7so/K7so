@@ -5,10 +5,11 @@ import ipaddress
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..db import audit, db, now_iso
 from .deps import get_current_user
+from .lenient import soft_int
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 
@@ -22,6 +23,12 @@ class AssetIn(BaseModel):
     criticality: int = 3
     notes: str = ""
 
+    @field_validator("criticality", mode="before")
+    @classmethod
+    def _criticality_as_int(cls, value):
+        # 重要程度只该是 1-5；空值 / 文字（例如误填的域名）按默认 3 处理，别让整个新增失败
+        return soft_int(value, 3)
+
 
 class AssetPatch(BaseModel):
     """局部更新：只改传进来的字段，没传的保持原值。"""
@@ -33,6 +40,11 @@ class AssetPatch(BaseModel):
     tags: Optional[str] = None
     criticality: Optional[int] = None
     notes: Optional[str] = None
+
+    @field_validator("criticality", mode="before")
+    @classmethod
+    def _criticality_as_int(cls, value):
+        return None if value is None else soft_int(value, 3)
 
 
 def detect_kind(target: str) -> str:

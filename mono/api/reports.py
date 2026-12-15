@@ -4,12 +4,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from ..config import REPORTS_DIR
 from ..db import audit, db
 from ..engine.tasks import TaskError, create_report_task
 from .deps import get_current_user
+from .lenient import soft_int
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -17,6 +18,11 @@ router = APIRouter(prefix="/api/reports", tags=["reports"])
 class ReportIn(BaseModel):
     scan_id: int
     title: str = ""
+
+    @field_validator("scan_id", mode="before")
+    @classmethod
+    def _scan_id_as_int(cls, value):
+        return soft_int(value, 0)
 
 
 @router.get("")

@@ -9,12 +9,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..db import audit, db, now_iso
 from ..engine.tasks import TaskError, create_scan_task
 from ..runtime import CANCELLED, HUB
 from .deps import get_current_user
+from .lenient import soft_ints
 
 router = APIRouter(prefix="/api/scans", tags=["scans"])
 
@@ -28,6 +29,22 @@ class ScanIn(BaseModel):
     profile: Literal["quick", "standard", "deep"] = "standard"
     mode: Literal["active", "passive"] = "active"
     authorization_ref: str = ""
+
+    @field_validator("asset_ids", mode="before")
+    @classmethod
+    def _asset_ids_as_ints(cls, value):
+        # 前端勾选的 id 是数字字符串；万一混进空值 / 非数字，跳过那一项而不是整单 422
+        return soft_ints(value)
+
+    @field_validator("targets", mode="before")
+    @classmethod
+    def _targets_as_list(cls, value):
+        # 只传了一个字符串（例如手工调接口）时也接住，别报 list_type
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value]
+        return value
 
 
 def scan_to_dict(row) -> dict:

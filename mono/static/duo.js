@@ -924,9 +924,13 @@ async function duoConsume(key, response, signal, startSeq, owner) {
     let detail = `HTTP ${response.status}`;
     try {
       const data = await response.json();
-      if (data && data.detail) detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+      if (data && data.detail) {
+        detail = typeof data.detail === "string"
+          ? data.detail
+          : Array.isArray(data.detail) ? data.detail.map((item) => item.msg || JSON.stringify(item)).join("；") : JSON.stringify(data.detail);
+      }
     } catch (error) { /* 保留默认提示 */ }
-    throw new Error(detail);
+    throw new Error(typeof humanizeApiError === "function" ? humanizeApiError(detail) : detail);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -1417,6 +1421,9 @@ async function duoRefreshHistory() {
 }
 
 async function duoOpenPair(pairId) {
+  // 编号必须是正整数：localStorage 里残留的旧值 / 空值 / 误填的文字先在本地拦住，
+  // 否则 GET /api/chat/pairs/<非数字> 会被后端 422 挡回来（「有效的整数」报错）
+  pairId = requireId(pairId, "协同会话编号");
   // 每打开一次就发一个号：连点两个组时，先发的那次可能后回来，
   // 不拦就会把界面糊成上一次点的那组（刷新时 boot 与点击并发更容易撞上）
   const seq = (DUO.openSeq || 0) + 1;

@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from ..config import has_platform_trace
 from ..db import audit, get_settings, set_settings
 from ..engine.workspace import memory_info, work_info
 from .deps import get_current_user
+from .lenient import soft_float, soft_int
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -36,6 +37,20 @@ class SettingsIn(BaseModel):
     ai_enabled: bool | None = None
     memory_path: str | None = None
     work_dir: str | None = None
+
+    @field_validator("max_concurrency", mode="before")
+    @classmethod
+    def _concurrency_as_int(cls, value):
+        # 输入框被清空 / 误填文字时读出来是 null 或 NaN：按「没改这一项」处理，不整单 422
+        if value is None:
+            return None
+        parsed = soft_int(value, 0)
+        return parsed if parsed > 0 else None
+
+    @field_validator("request_timeout", "request_gap", mode="before")
+    @classmethod
+    def _number_as_float(cls, value):
+        return soft_float(value, None)
 
 
 @router.get("")

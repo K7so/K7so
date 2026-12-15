@@ -41,6 +41,7 @@ CASES = [
     ("WAF 节奏与载荷特征", "tests/test_waf_pacing.py"),
     ("模型记忆空间", "tests/test_memory_spaces.py"),
     ("界面不再一直刷新", "tests/test_refresh_guard.py"),
+    ("参数校验与宽松数字入参", "tests/test_lenient_inputs.py"),
 ]
 
 

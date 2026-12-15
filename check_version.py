@@ -6,7 +6,7 @@
 1) 读出 mono/config.py 里的 APP_VERSION；
 2) 按 mono/main.py 同样的算法（四个静态文件内容 md5 取前 10 位）现算构建号；
 3) 检查关键标记是否都在、旧版残留是否已清掉；
-4) 给出结论：这份源码是不是 v3.7.35。
+4) 给出结论：这份源码是不是 v3.7.36。
 """
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.35"
-EXPECTED_BUILD = "9c2c900304"
+EXPECTED_VERSION = "3.7.36"
+EXPECTED_BUILD = "f5b311316e"
 
 MARKS = [
     ("重大发现卡的级别模板", "mono/static/app.js", "const FINDING_CARD_SUB = {"),
@@ -63,6 +63,13 @@ MARKS = [
     ("json.dump 不误判敏感文件", "mono/engine/agent.py", 'item.lstrip("([{").rstrip(")]}")'),
     ("缺库替代写法提示", "mono/engine/agent.py", "def script_import_hint("),
     ("工具描述如实说明缺 requests", "mono/engine/agent.py", "没有 requests/bs4/lxml"),
+    ("校验报错翻成中文", "mono/main.py", "def explain_validation_error("),
+    ("校验报错处理器已注册", "mono/main.py", "app.add_exception_handler(RequestValidationError, on_validation_error)"),
+    ("宽松整数解析", "mono/api/lenient.py", "def soft_int("),
+    ("记忆编号宽松入参", "mono/api/chat.py", "def _memory_as_int("),
+    ("自动继续带出最近报错", "mono/api/chat.py", "def _brief_failure("),
+    ("前端编号守卫", "mono/static/app.js", "function requireId("),
+    ("接口报错兜底中文化", "mono/static/app.js", "function humanizeApiError("),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
@@ -122,7 +129,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.35：429 限流退避 + 敏感确认误报修复 + 脚本缺库提示）" if verdict
+    print("结论：这份源码是新的（v3.7.36：参数校验报错中文化 + 宽松数字入参 + 自动继续带出最近报错）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 

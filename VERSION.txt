@@ -1,11 +1,11 @@
 K7so 智能安全评估平台
 ====================
 
-版本           3.7.35
-前端构建号     9c2c900304
-打包时间       2026-12-15 17:10 (GMT+8)
+版本           3.7.36
+前端构建号     f5b311316e
+打包时间       2026-12-15 18:10 (GMT+8)
 
-本包包含的关键改动（3.7.25 – 3.7.35）
+本包包含的关键改动（3.7.26 – 3.7.36）
 ------------------------------------
 1. 修掉「工作一会就卡住、界面一直在跳但后台一件活都没干」：
    两栏页每 1.5 秒轮询一次状态，轮询里原来无条件去挂事件流，
@@ -123,6 +123,29 @@ K7so 智能安全评估平台
 23. 打包排除 run_python 的临时目录 .mono_tmp（以前靠脚本自己删干净，万一正在跑脚本时打包会把半截脚本带进去）；
     .gitignore 同步忽略。
 
+24. ★ 参数校验报错不再甩英文原文，数字入参也不再整单 422（v3.7.36）：
+    以前前端把空值 / undefined / NaN，或者误填的域名、文字塞进整数字段（编号、数量、记忆空间等），
+    FastAPI 直接回 422，detail 是一串英文：
+      Input should be a valid integer, unable to parse string as an integer
+    界面把原文原样弹出，用户只看到「输入应该是一个有效的整数，无法将字符串解析为整数」，
+    不知道错在哪、下一步做什么。现在：
+      · mono/main.py 统一接管 RequestValidationError，翻成
+        「『xxx』需要是数字，收到的是『example.com』……」并说明编号只收整数、目标请写在输入框；
+      · 新增 mono/api/lenient.py 宽松解析：记忆空间、重要程度、资产编号、并发 / 超时 / 间隔、
+        报告 scan_id、批量删除 ids 等字段读不出数字时回落默认值或跳过该项，不再整单 422；
+      · 前端 app.js 新增 requireId() 守卫：拼进 URL 的编号不是正整数就在本地拦住并提示，
+        不再把 NaN / 文字发给后端（openCompareModal 的左 / 右模块同样先校验）；
+      · api() / 流式读取 / friendlyChatError 再兜底翻一次旧版英文报错。
+
+25. ★ 自动继续停下时说清「为什么停」（v3.7.36）：
+    「自动继续结束：模型接口连续报错，自动继续先停下」以前不带原因，用户只看到
+    「显示执行失败，然后停了」。现在把最近一次失败压成一句话附在原因后面
+    （例如「最近一次：HTTP 429 …」），并提示重新发一句话就能接着跑、一直不通去「API 中心」点一次检测。
+
+26. 对话 / 双栏输入域名实测（v3.7.36）：单模型会话与双栏协同在输入框填 example.com
+    均正常下发（POST /api/chat/sessions/2/messages 与 POST /api/chat/pairs/1/say 均 200），
+    确认「输入域名」本身不会被当成整数校验拦截。
+
 这一版做过的实测（不是只看代码）
 --------------------------------
 - 真实模型调用：纯问答、带工具执行、两栏协同三条链路全部跑通并落库。
@@ -145,7 +168,7 @@ K7so 智能安全评估平台
        python check_version.py
    最后一行直接给结论。
 1) 打开 mono/config.py，搜 APP_VERSION，应该是：
-       APP_VERSION = "3.7.35"
+       APP_VERSION = "3.7.36"
 2) 打开 mono/api/chat.py，应该能搜到（v3.7.34 合入的 SSE 修复）：
        queue.get_nowait()
        if repeat_rounds >= 2 and not ledger_open:
@@ -181,7 +204,7 @@ K7so 智能安全评估平台
        def _budget_of(
 12) 打开 mono/engine/agent.py，搜 MAX_LEDGER_PUSHES，应该是：
        MAX_LEDGER_PUSHES = 80
-13) 跑起来看页面：右上角应显示 v3.7.35。
+13) 跑起来看页面：右上角应显示 v3.7.36。
 15) 本版新加（v3.7.35），打开对应文件应能搜到：
        mono/engine/agent.py   def _rate_limit_error(
        mono/engine/agent.py   RATE_LIMIT_RETRY_WAIT = max(
@@ -189,5 +212,12 @@ K7so 智能安全评估平台
        mono/engine/agent.py   item.lstrip("([{").rstrip(")]}")
        mono/engine/agent.py   def script_import_hint(
        mono/engine/agent.py   没有 requests/bs4/lxml
+16) 本版新加（v3.7.36），打开对应文件应能搜到：
+       mono/main.py           def explain_validation_error(
+       mono/api/lenient.py    def soft_int(
+       mono/api/chat.py       def _memory_as_int(
+       mono/api/chat.py       def _brief_failure(
+       mono/static/app.js     function requireId(
+       mono/static/app.js     function humanizeApiError(
 14) 版本号与文件名对不上时，先删掉旧的解压目录再解压一次，
     不要覆盖解压到旧目录（旧文件会留在里面）。

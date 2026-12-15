@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..db import audit, db, get_settings, now_iso, set_settings
 from ..engine import coverage, intent as intent_engine, memory_spaces, pairs, shared
@@ -50,6 +50,7 @@ from ..engine.agent import (
     tool_session,
 )
 from .deps import get_current_user
+from .lenient import soft_int
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -770,6 +771,24 @@ def _auto_end(session_id: int, reason: str, rounds: int) -> dict[str, Any]:
     return {"type": "auto_end", "reason": reason, "rounds": rounds}
 
 
+def _brief_failure(text: str, limit: int = 60) -> str:
+    """把模型 / 引擎的报错压成一句短话，附在「自动继续结束」的原因后面。
+
+    以前只说「模型接口连续报错」，用户不知道是没额度、被限流还是接口 500，
+    只能来问「怎么显示执行失败然后就停了」。现在把最近一次的原因带出来。
+    """
+    value = " ".join(str(text or "").split())
+    if not value:
+        return ""
+    for prefix in ("模型调用失败：", "模型接口报错：", "这一轮执行中断："):
+        if value.startswith(prefix):
+            value = value[len(prefix):].strip()
+    value = value.strip("{}[] \"'")
+    if len(value) > limit:
+        value = value[: limit - 1] + "…"
+    return value
+
+
 # ---------------- 断点续跑：被打断之后，没验完的能力接着验 ----------------
 # 服务重启 / 进程被杀 / 平台自己叫停，都会让一条自动继续停在半路。用户看到的是
 # 「我勾的能力还没测完，它自己停了」——这不行。这里把「该不该接着跑」记进库里：
@@ -983,7 +1002,12 @@ async def _auto_loop(
                 note = "【平台提示】上一轮模型请求失败，请从中断处继续，不要重复已经完成的工作。"
                 await asyncio.sleep(wait)
                 continue
-            yield _auto_end(session_id, "模型接口连续报错，自动继续先停下；重新发一句话就能接着跑", round_index)
+            last_error = _brief_failure(failed_text)
+            reason = "模型接口连续报错，自动继续先停下"
+            if last_error:
+                reason += f"（最近一次：{last_error}）"
+            reason += "；重新发一句话就能接着跑，一直不通就去「API 中心」点一次检测"
+            yield _auto_end(session_id, reason, round_index)
             return
         retried = 0
         if auto_stopped(session_id):
@@ -1232,6 +1256,13 @@ class PairIn(BaseModel):
     active_a: bool = True
     active_b: bool = True
 
+    @field_validator("memory_a", "memory_b", mode="before")
+    @classmethod
+    def _memory_as_int(cls, value):
+        # 前端偶尔会把空串 / null / 非数字塞进来（例如记忆下拉还没加载完），
+        # 以前直接 422 弹英文；这里读不成数字就按 0（默认记忆）处理
+        return max(0, soft_int(value, 0))
+
 
 class PairSayIn(BaseModel):
     lane: str = "both"
@@ -1460,6 +1491,11 @@ class LaneIn(BaseModel):
     active: bool = True
     slot: str = ""
 
+    @field_validator("memory", mode="before")
+    @classmethod
+    def _memory_as_int(cls, value):
+        return max(0, soft_int(value, 0))
+
 
 class LanePatchIn(BaseModel):
     label: str | None = None
@@ -1468,6 +1504,11 @@ class LanePatchIn(BaseModel):
     active: bool | None = None
     # 换组：P / L / M。换了就把这一栏（连同聊天记录）搬到那个组去
     group: str | None = None
+
+    @field_validator("memory", mode="before")
+    @classmethod
+    def _memory_as_int(cls, value):
+        return None if value is None else max(0, soft_int(value, 0))
 
 
 def _lane_ready(provider: str) -> None:
@@ -1659,6 +1700,11 @@ class PairPatchIn(BaseModel):
     # 单栏开关：关掉一栏，另一栏照跑，两边互不打扰
     active_a: bool | None = None
     active_b: bool | None = None
+
+    @field_validator("memory_a", "memory_b", mode="before")
+    @classmethod
+    def _memory_as_int(cls, value):
+        return None if value is None else max(0, soft_int(value, 0))
 
 
 @router.patch("/pairs/{pair_id}")
