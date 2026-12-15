@@ -1,11 +1,11 @@
 K7so 智能安全评估平台
 ====================
 
-版本           3.7.33
-前端构建号     2661f16cbf
-打包时间       2026-12-13 12:40 (GMT+8)
+版本           3.7.34
+前端构建号     9c2c900304
+打包时间       2026-12-15 16:00 (GMT+8)
 
-本包包含的关键改动（3.7.25 – 3.7.33）
+本包包含的关键改动（3.7.25 – 3.7.34）
 ------------------------------------
 1. 修掉「工作一会就卡住、界面一直在跳但后台一件活都没干」：
    两栏页每 1.5 秒轮询一次状态，轮询里原来无条件去挂事件流，
@@ -74,6 +74,25 @@ K7so 智能安全评估平台
       （发消息、流式首段、回答完成、收尾重载）；
       确定性验证：只改「思考中…」那行字，消息区重建次数 0。
 
+15. ★ SSE 收尾不再丢积压事件（v3.7.34 合入）：
+    run_events 订阅时先对 run.events 做快照回放历史；回放完原来直接看 run.done
+    就发 stream_end，把「快照之后、收尾之前」刚 publish 进队列的那一批事件整轮丢掉
+    —— 自动继续在界面上就表现为「只回一句就没了」。
+    现在先把队列里积压的事件吐完，再判断是否真的收尾；重连（after=N）同样不重不漏。
+    新增 tests/test_sse_stream.py 确定性复现并锁住这条竞态。
+
+16. ★ 台账没测完时不再中途刹车（v3.7.34 合入）：
+    能力台账还没补齐时，「措辞重复刹车」不再触发 —— 用户明确要全测完，
+    措辞重复但有动作的轮次不算死循环，一直续到每项都有结论或撞到硬上限；
+    自动继续用的提示也改成「必须逐项测完，不许只写总结收口」。
+
+17. ★ 台账未满时平台代拍板（v3.7.34 合入）：
+    模型抛 ask_choice 问「先测哪一类」这类优先级问题时，只要台账还剩项没测，
+    平台直接替他选、把结果当工具结果还回去接着干，不再把选择题卡片丢回给用户
+    把自动继续停住。
+
+18. 思考耗时文案改成「思考 Ns」（与两栏页一致）。
+
 这一版做过的实测（不是只看代码）
 --------------------------------
 - 真实模型调用：纯问答、带工具执行、两栏协同三条链路全部跑通并落库。
@@ -85,8 +104,7 @@ K7so 智能安全评估平台
   退避阶梯实测 1.2s → 4.8s → 5.0s（封顶）；同一份命令被拦后原样重发被本地拦下。
 - 界面刷新实测：无头 Chrome 数消息区的 innerHTML 赋值次数，
   一栏 60 秒内 21 次 → 4 次；单栏页只改「思考中…」那行字时重建 0 次。
-- 回归测试：28 组、2035 项断言（另含 Node 直接跑原函数的 13 条行为断言），
-  合计 2048 条，全部通过。
+- 回归测试：29 组全部通过（含新增 SSE 事件投递、界面不再一直刷新）。
 
 怎么确认手里的源码是不是这一版
 ------------------------------
@@ -94,37 +112,42 @@ K7so 智能安全评估平台
        python check_version.py
    最后一行直接给结论。
 1) 打开 mono/config.py，搜 APP_VERSION，应该是：
-       APP_VERSION = "3.7.33"
-2) 打开 mono/static/app.js，应该能搜到这四行（v3.7.33 新加）：
+       APP_VERSION = "3.7.34"
+2) 打开 mono/api/chat.py，应该能搜到（v3.7.34 合入的 SSE 修复）：
+       queue.get_nowait()
+       if repeat_rounds >= 2 and not ledger_open:
+3) 打开 mono/engine/agent.py，应该能搜到：
+       autonomy_granted(session_id) or _pending_left() > 0
+4) 打开 mono/static/app.js，应该能搜到这四行（v3.7.33 新加）：
        function chatMessageSigs(
        function chatDiffSigs(
        function chatRefreshTyping()
        class="typing-base"
    搜不到就说明拿到的是旧版（旧版是 function chatContentSig，
    指纹里拼了那行带秒数的字，每秒重建一次消息区）。
-3) 打开 mono/static/duo.js，应该能搜到：
+5) 打开 mono/static/duo.js，应该能搜到：
        function duoMessageSigs(
        function duoDiffSigs(
    旧版是 function duoContentSig，同样把那行字拼进了指纹。
-4) 打开 mono/engine/shell.py，应该能搜到这五行（v3.7.32 加的命令出口限速）：
+6) 打开 mono/engine/shell.py，应该能搜到这五行（v3.7.32 加的命令出口限速）：
        def _pace_command_targets(
        def _script_host_keys(
        def _script_waf_hit(
        def _command_blocked_repeat(
        def _percent_decode(
-5) 打开 mono/engine/agent.py，搜「不主动触发目标的防护机制」和「验证用最小无害载荷」，
+7) 打开 mono/engine/agent.py，搜「不主动触发目标的防护机制」和「验证用最小无害载荷」，
    搜得到就是这一版（系统提示第 33 条）。
-6) 打开 mono/static/duo.js，搜这一行，应该能搜到：
+8) 打开 mono/static/duo.js，搜这一行，应该能搜到：
        if (running && key === DUO.tab && !lane.ctrl) duoAttach(key)
    搜不到就说明拿到的是旧版（旧版是「if (running && key === DUO.tab) duoAttach(key)」，
    没有 !lane.ctrl，正是它每 1.5 秒掐断一次正在跑的流）。
-7) 打开 mono/static/duo.js，搜 duo-${key}-more，应该能搜到：
+9) 打开 mono/static/duo.js，搜 duo-${key}-more，应该能搜到：
    （这是「完整设置…」的入口；搜不到说明没有那个按钮）
-8) 打开 mono/static/index.html，搜 id="duo-a-more"，应该能搜到。
-9) 打开 mono/api/chat.py，搜 _budget_of，应该是：
+10) 打开 mono/static/index.html，搜 id="duo-a-more"，应该能搜到。
+11) 打开 mono/api/chat.py，搜 _budget_of，应该是：
        def _budget_of(
-10) 打开 mono/engine/agent.py，搜 MAX_LEDGER_PUSHES，应该是：
+12) 打开 mono/engine/agent.py，搜 MAX_LEDGER_PUSHES，应该是：
        MAX_LEDGER_PUSHES = 80
-11) 跑起来看页面：右上角应显示 v3.7.33。
-12) 版本号与文件名对不上时，先删掉旧的解压目录再解压一次，
+13) 跑起来看页面：右上角应显示 v3.7.34。
+14) 版本号与文件名对不上时，先删掉旧的解压目录再解压一次，
     不要覆盖解压到旧目录（旧文件会留在里面）。

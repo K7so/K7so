@@ -218,15 +218,22 @@ async def run_events(run: _Run, after: int = 0):
         for item in list(run.events):
             if int(item.get("seq") or 0) > after:
                 yield item
-        if run.done:
-            yield {"type": "stream_end", "seq": run.seq}
-            return
+        # 上面那份 `list(run.events)` 是「订阅这一刻」的快照。后台轮次可能恰好在
+        # 快照之后、收尾之前又 publish 了一批事件——它们已经进了队列。这里不能只看
+        # `run.done` 就发 stream_end：那样会把这批中间事件整轮丢掉（表现为自动继续
+        # 只回一句就没了）。先把队列里积压的吐完，再判断是否真的收尾。
         while True:
             try:
-                item = await asyncio.wait_for(queue.get(), timeout=SSE_HEARTBEAT_SECONDS)
-            except asyncio.TimeoutError:
-                yield None
-                continue
+                item = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                if run.done:
+                    yield {"type": "stream_end", "seq": run.seq}
+                    return
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=SSE_HEARTBEAT_SECONDS)
+                except asyncio.TimeoutError:
+                    yield None
+                    continue
             if item is _RUN_END:
                 yield {"type": "stream_end", "seq": run.seq}
                 return
@@ -1037,7 +1044,9 @@ async def _auto_loop(
             repeat_rounds += 1
         else:
             repeat_rounds = 0
-        if repeat_rounds >= 2:
+        # 台账还没测完（ledger_open）时，这条「打转刹车」也先不刹：用户明确要全测完，
+        # 措辞重复但有动作的轮次不算死循环，一直续到每项都有结论、或撞到硬上限为止。
+        if repeat_rounds >= 2 and not ledger_open:
             yield _auto_end(
                 session_id,
                 "连续两轮都在重复上一轮的进展、没有新结论（多半是同一个请求反复失败），先停下；"
@@ -1104,9 +1113,9 @@ async def _auto_loop(
             )
         else:
             steer = (
-                "【自动继续进行中】不要再抛选择题（ask_choice）问「接下来测哪个 / 要不要继续」，"
-                "也不要只写一段总结就结束：按能力权重自己决定下一项，直接动手。"
-                "只有遇到必须用户拍板的破坏性操作时才停下来问。"
+                "【自动继续进行中】能力台账必须逐项测完，直到每一项都有结论为止——没测完不许收口、"
+                "不许只写总结。不要再抛选择题（ask_choice）问「接下来测哪个 / 要不要继续」，"
+                "按能力权重自己决定下一项，直接动手。只有遇到必须用户拍板的破坏性操作时才停下来问。"
             )
         note = f"{steer}\n\n{note}" if note else steer
         if idle > 0:

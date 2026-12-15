@@ -2735,7 +2735,7 @@ function elapsedText() {
   // 快到看门狗阈值时说一句：平台会在 300 秒无进展时自动重开这一步，
   // 免得用户以为它死在这里、一直干等
   const warn = sec >= 240 ? " · 无新进展将自动重开这一步" : "";
-  return ` · 已用 ${sec}s${warn}`;
+  return ` · 思考${sec}s${warn}`;
 }
 
 function typingText() {

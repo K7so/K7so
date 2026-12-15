@@ -6379,9 +6379,9 @@ async def _run_agent(
                             ensure_ascii=False,
                         )
                         continue
-                    # 用户说过「你自己决定 / 全测」：这一类优先级问题根本不该问他。
-                    # 平台替他拍板，把选择结果当工具结果还回去，接着干。
-                    if autonomy_granted(session_id):
+                    # 用户说过「你自己决定 / 全测」，或台账还没测完（自动继续中）：
+                    # 这一类优先级问题都不该停下来问他，平台替他拍板，把选择结果当工具结果还回去接着干。
+                    if autonomy_granted(session_id) or _pending_left() > 0:
                         picked = _auto_choice(options)
                         label_text = str(picked.get("label") or "").strip() or str(options[0]["label"])
                         slots[slot_index] = json.dumps(

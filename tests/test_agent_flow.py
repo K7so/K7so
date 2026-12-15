@@ -2205,6 +2205,43 @@ async def test_autonomy_choice_auto_decided() -> None:
     check("拍板结果回给了模型", "按顺序全补测" in tool_payload, tool_payload[:300])
 
 
+async def test_choice_auto_decided_when_ledger_open() -> None:
+    """能力台账还没测完：模型抛选择题，平台也直接替他拍板继续，不许停在半路。
+
+    复现用户场景：勾了能力、只测了一部分（已记账 N 项、还剩若干项），模型却抛
+    ask_choice 问「先测哪一类」。旧行为把它做成待选卡片，自动继续当场停住，用户
+    看到的就是「工作一段时间就自己停了、还没测完」。现在台账没满时这一类优先级
+    问题一律由平台拍板，接着干。
+    """
+    prev = enabled_keys()
+    save_enabled(["idor", "unauthorized"])
+    sid = new_session("ledger-choice")
+    say(sid, "把 https://t.example.com 的接口按能力清单跑一遍")
+    try:
+        ask = tool_call(
+            "ask_choice",
+            {
+                "question": "接下来优先补测哪一类？",
+                "options": [
+                    {"label": "先补未授权访问", "description": "命中率最高"},
+                    {"label": "按顺序全补测", "description": "覆盖面最广"},
+                ],
+            },
+            call_id="c1",
+        )
+        events = await run([ask, reply("按顺序全补测，先跑未授权访问。")], sid)
+    finally:
+        save_enabled(prev)
+
+    check("台账没测完不再把选择权丢回给用户", not find(events, "choice"), str(kinds(events))[:200])
+    prog = [str(e.get("content") or "") for e in find(events, "progress")]
+    check("播报里说明是平台自己定的", any("已按你的授权自己定" in p for p in prog), str(prog)[:300])
+    tracer = find(events, "_llm_messages")
+    second = tracer[0]["data"][1] if tracer and len(tracer[0]["data"]) > 1 else []
+    tool_payload = "".join(str(m.get("content") or "") for m in second if m.get("role") == "tool")
+    check("拍板结果回给了模型", "按顺序全补测" in tool_payload, tool_payload[:300])
+
+
 async def test_finding_must_be_archived() -> None:
     """结论里报了高危却一条没归档：先逼它写进漏洞结果，再允许收尾。"""
     sid = new_session("archive-gate")
@@ -2813,6 +2850,7 @@ async def main() -> int:
     await test_coverage_gate()
     await test_coverage_blocks_finish()
     await test_autonomy_choice_auto_decided()
+    await test_choice_auto_decided_when_ledger_open()
     await test_finding_must_be_archived()
     await test_stall_archives_before_stop()
     test_memory_loading_plain()
