@@ -6,7 +6,7 @@
 1) 读出 mono/config.py 里的 APP_VERSION；
 2) 按 mono/main.py 同样的算法（四个静态文件内容 md5 取前 10 位）现算构建号；
 3) 检查关键标记是否都在、旧版残留是否已清掉；
-4) 给出结论：这份源码是不是 v3.7.37。
+4) 给出结论：这份源码是不是 v3.7.38。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.37"
+EXPECTED_VERSION = "3.7.38"
 EXPECTED_BUILD = "f160560829"
 
 MARKS = [
@@ -81,6 +81,13 @@ MARKS = [
     ("问答轮自动继续直接收口", "mono/api/chat.py", 'if task_plan.get("chat_only"):'),
     ("渗透测试页补齐", "mono/static/index.html", 'id="page-scans"'),
     ("已结束扫描不挂流", "mono/static/app.js", 'if (["queued", "running"].includes(String(detail.status || ""))) startStream(scanId);'),
+    ("记忆目录当大脑知识", "mono/engine/agent.py", "记忆目录是你自己的大脑知识库，不是外挂资料，随时拿用"),
+    ("不等提醒主动取用记忆", "mono/engine/agent.py", "不要等用户提醒才去读"),
+    ("深度思考自提醒规则", "mono/engine/agent.py", "34. **学会自己提醒自己深度思考"),
+    ("每轮上下文提醒深度思考", "mono/engine/agent.py", "每轮动手前先提醒自己深度思考"),
+    ("预载段标成大脑知识", "mono/engine/agent.py", "你的大脑知识 / 用户级记忆"),
+    ("工具描述写明大脑知识", "mono/engine/agent.py", "这是你自己的大脑知识（长期记忆），任何一轮都可以随时调用"),
+    ("双栏记忆空间也是大脑知识", "mono/engine/pairs.py", "记忆空间就是你自己的大脑知识"),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
@@ -141,7 +148,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.37：任务完成不再空转轮询 + 上翻不回弹 + 问答轮不被拖进渗透流程 + 补齐渗透测试页）" if verdict
+    print("结论：这份源码是新的（v3.7.38：记忆目录当大脑知识随时取用 + 模型提醒自己深度思考）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 

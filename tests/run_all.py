@@ -43,6 +43,7 @@ CASES = [
     ("界面不再一直刷新", "tests/test_refresh_guard.py"),
     ("参数校验与宽松数字入参", "tests/test_lenient_inputs.py"),
     ("完成后不空转与上翻不回弹", "tests/test_quiet_chat.py"),
+    ("记忆当大脑知识用与深度思考", "tests/test_memory_brain.py"),
 ]
 
 
