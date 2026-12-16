@@ -1717,13 +1717,7 @@ def _work_digest(session_id: int) -> str:
                ORDER BY id DESC LIMIT 12""",
             (session_id,),
         ).fetchall()
-        findings = conn.execute(
-            """SELECT title, severity, target FROM findings
-               WHERE status IN ('open','confirmed')
-               ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
-                        WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, id DESC
-               LIMIT 12"""
-        ).fetchall()
+    findings = _session_finding_rows(session_id, 12)
 
     steps: list[str] = []
     seen: set[str] = set()
@@ -1832,6 +1826,48 @@ def _max_message_id(session_id: int) -> int:
     return int((row and row["m"]) or 0)
 
 
+def _session_finding_rows(session_id: int, limit: int = 40):
+    """这个会话相关的未关闭漏洞。
+
+    漏洞表没有 session_id 列：用 chat_domains 里本会话真实碰过的域名来认领；
+    本会话连一步都还没走过（没有域名、也没有进度记录）就是全新会话，
+    不把平台里别的会话归档的漏洞算成「已归档」——新会话第一轮曾显示「已归档 5 条漏洞」。
+    """
+    order = (
+        "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+        "WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, id DESC"
+    )
+    with db() as conn:
+        hosts = [
+            str(row["host"])
+            for row in conn.execute(
+                "SELECT host FROM chat_domains WHERE session_id=?", (int(session_id),)
+            ).fetchall()
+            if row["host"]
+        ]
+        if hosts:
+            clauses = " OR ".join("(target LIKE ? OR url LIKE ?)" for _ in hosts)
+            params: list[Any] = []
+            for host in hosts:
+                params.extend([f"%{host}%", f"%{host}%"])
+            return conn.execute(
+                f"SELECT title, severity, target FROM findings "
+                f"WHERE status IN ('open','confirmed') AND ({clauses}) {order} LIMIT ?",
+                (*params, int(limit)),
+            ).fetchall()
+        stepped = conn.execute(
+            "SELECT 1 FROM chat_messages WHERE session_id=? AND role='progress' LIMIT 1",
+            (int(session_id),),
+        ).fetchone()
+        if not stepped:
+            return []
+        return conn.execute(
+            f"SELECT title, severity, target FROM findings "
+            f"WHERE status IN ('open','confirmed') {order} LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+
+
 def _round_brief(session_id: int) -> str:
     """本轮开工前的「已知」：台账 + 已归档漏洞 + 做过的动作 + 上一轮写到哪。"""
     with db() as conn:
@@ -1847,13 +1883,7 @@ def _round_brief(session_id: int) -> str:
                ORDER BY id DESC LIMIT 2""",
             (int(session_id),),
         ).fetchall()
-        findings = conn.execute(
-            """SELECT title, severity, target FROM findings
-               WHERE status IN ('open','confirmed')
-               ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
-                        WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, id DESC
-               LIMIT 40"""
-        ).fetchall()
+    findings = _session_finding_rows(session_id, 40)
 
     parts: list[str] = []
     if coverage.selected_keys():
@@ -1904,15 +1934,16 @@ def _round_brief_line(session_id: int, focus: str = "") -> str:
     """
     data = coverage.summary(session_id) if coverage.selected_keys() else {}
     with db() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS c FROM findings WHERE status IN ('open','confirmed')"
-        ).fetchone()
         steps = conn.execute(
             "SELECT COUNT(*) AS c FROM chat_messages WHERE session_id=? AND role='progress'",
             (int(session_id),),
         ).fetchone()
-    found = int((row and row["c"]) or 0)
+    found = len(_session_finding_rows(session_id, 10000))
     done_steps = int((steps and steps["c"]) or 0)
+    # 这个会话一步都还没走过、也不是定向任务：第一轮开工没有「承上」可言，
+    # 别把平台里别的会话归档的漏洞说成「已归档」（新会话曾显示「已归档 5 条漏洞」）
+    if not done_steps and not focus:
+        return ""
     if not data and not found and not done_steps:
         return ""
     bits: list[str] = []
@@ -1925,7 +1956,8 @@ def _round_brief_line(session_id: int, focus: str = "") -> str:
     if done_steps:
         bits.append(f"已完成 {done_steps} 步")
     if not bits:
-        return ""
+        # 定向任务第一轮还没走过任何一步：也要把「这一轮交付什么」说清楚
+        return f"承上：这一轮交付：{focus}。" if focus else ""
     tail = (
         f"这一轮交付：{focus}。"
         if focus

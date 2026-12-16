@@ -414,8 +414,24 @@ async def delete_session(session_id: int, user=Depends(get_current_user)):
     with db() as conn:
         conn.execute("DELETE FROM chat_messages WHERE session_id=?", (session_id,))
         conn.execute("DELETE FROM chat_sessions WHERE id=?", (session_id,))
+        _purge_session_side_rows(conn, session_id)
     forget_session_findings(session_id)
     return {"ok": True}
+
+
+def _purge_session_side_rows(conn, session_id: int) -> None:
+    """删会话 / 删协同组时，把挂在 session_id 上的附属记录一起清掉。
+
+    以前只删 chat_messages 与 chat_sessions，chat_domains / chat_auto_stop /
+    coverage_marks / chat_actions / chat_choices / chat_grants 会留一堆指向
+    已删会话的孤儿行，越积越多。
+    """
+    sid = int(session_id)
+    for table in (
+        "chat_domains", "chat_auto_stop", "coverage_marks",
+        "chat_actions", "chat_choices", "chat_grants",
+    ):
+        conn.execute(f"DELETE FROM {table} WHERE session_id=?", (sid,))
 
 
 @router.delete("/sessions/{session_id}/messages")
@@ -1945,6 +1961,7 @@ async def delete_pair(pair_id: int, user=Depends(get_current_user)):
         for session_id in session_ids:
             conn.execute("DELETE FROM chat_messages WHERE session_id=?", (int(session_id),))
             conn.execute("DELETE FROM chat_sessions WHERE id=?", (int(session_id),))
+            _purge_session_side_rows(conn, int(session_id))
     pairs.delete_pair(int(pair["id"]))
     # 唤醒节流按组记：组没了就把这一组的计数一起丢掉，别留着占内存
     _WAKE_LOG.pop(int(pair["id"]), None)

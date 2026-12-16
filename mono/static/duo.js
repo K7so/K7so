@@ -1047,12 +1047,19 @@ function duoDraft() {
   const title = document.getElementById("duo-title");
   if (title) title.textContent = `${DUO.group || "P"} 组协同`;
   document.getElementById("duo-budget")?.classList.add("hidden");
-  duoFillModels();
-  duoFillMemories().catch(() => {});
-  DUO.keys = ["a", "b"];
+  // 只有一个可用模型时草稿态只摆一栏：默认两栏都是同一个模型，
+  // 「全组下发」会把同一件事派给同一模型同时跑两遍（重复扫描、额度翻倍）
+  const providers = duoReadyProviders();
+  const one = providers.length <= 1;
+  DUO.keys = one ? ["a"] : ["a", "b"];
   DUO.labels = { a: "模型A", b: "模型B" };
   DUO.lanes = {};
-  ["a", "b"].forEach((key) => {
+  DUO.keys.forEach((key) => duoEnsureLaneDom(key));
+  const boxB = document.querySelector('#duo-stage .duo-lane[data-lane="b"]');
+  if (boxB) boxB.classList.toggle("hidden", one);
+  duoFillModels();
+  duoFillMemories().catch(() => {});
+  DUO.keys.forEach((key) => {
     const lane = duoLaneNew(key);
     const select = document.getElementById(`duo-${key}-model`);
     lane.provider = select ? select.value : "";
@@ -1083,9 +1090,12 @@ async function duoEnsurePair(text) {
   if (!duoReadyProviders().length) {
     throw new Error("没有可用模型");
   }
+  const keys = duoLaneKeys();
   const a = document.getElementById("duo-a-model")?.value || "";
-  const b = document.getElementById("duo-b-model")?.value || "";
-  if (!a || !b) throw new Error("左右两栏都要选一个模型");
+  let b = keys.includes("b") ? (document.getElementById("duo-b-model")?.value || "") : "";
+  if (!a) throw new Error("先选一个模型");
+  // 只有一个可用模型时别把同一个模型塞进两栏：同一件事会被同一模型同时跑两遍
+  if (b && b === a && duoReadyProviders().length <= 1) b = "";
   const dir = document.getElementById("duo-workdir")?.value.trim() || "";
   const pair = await api("/api/chat/pairs", {
     method: "POST",

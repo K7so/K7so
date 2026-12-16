@@ -1,11 +1,11 @@
 K7so 智能安全评估平台
 ====================
 
-版本           3.7.39
-前端构建号     0a9aeafe08
-打包时间       2026-12-16 15:26 (GMT+8)
+版本           3.7.40
+前端构建号     e1a6db3c7d
+打包时间       2026-12-16 17:35 (GMT+8)
 
-本包包含的关键改动（3.7.26 – 3.7.39）
+本包包含的关键改动（3.7.26 – 3.7.40）
 ------------------------------------
 1. 修掉「工作一会就卡住、界面一直在跳但后台一件活都没干」：
    两栏页每 1.5 秒轮询一次状态，轮询里原来无条件去挂事件流，
@@ -224,6 +224,23 @@ K7so 智能安全评估平台
       · mono/engine/intent.py 新增 MEMORY_SAVE_RE：明确在写回记忆 / 记住偏好且没点目标、没要整体测时，
         判成记笔记（chat_only=true）——工具照常可用（能调 write_memory），但自动继续直接收口，不再多轮空转。
 
+34. ★ 单模型发 URL 实测 + 用户全场景探测修掉的 3 个 bug（v3.7.40）：
+    实测结论：只留一个可用模型（ncc_llm）时，单栏发「http://ts.chinee.com:8091/」与
+    「测试一下 http://ts.chinee.com:8091/ 的安全性」都能正常执行（进 running、出进展、调工具、无报错、刷新后记录仍在）。
+    但全场景探测挖出 3 个真实问题：
+      · 单模型默认双栏把同一模型塞两栏：duoDraft 两个下拉都回退到 keys[0]，duoEnsurePair 又要求两栏都选，
+        「全组下发」就把同一个任务交给同一个模型同时跑两遍，额度翻倍。现在单模型时草稿只摆 A 栏、隐藏 B 栏，
+        自动建组不再建重复的 B 栏；多模型行为不变。
+      · 新会话第一轮「承上」串了平台别处归档的漏洞：_round_brief_line / _round_brief / _work_digest
+        原来查的是全库 findings，全新会话一开口就是「已验 0/15 项能力，已归档 5 条漏洞」。
+        现在新增 _session_finding_rows：按本会话 chat_domains 的域名认领漏洞，全新会话不再输出承上。
+      · 删会话 / 删协同组留下孤儿行：chat_domains、chat_auto_stop、coverage_marks、chat_actions、
+        chat_choices、chat_grants 六张按 session_id 记的附属表没跟着删。现在新增 _purge_session_side_rows，
+        删会话与删协同组时一并清掉。
+    新增回归测试 tests/test_single_model_flow.py（26 项），已加入 tests/run_all.py（共 34 组）；
+    顺带修正 tests/test_agent_flow.py 里「推回时给出补测顺序」一条断言：它原来靠别的会话泄漏的漏洞标题
+    「未授权访问」碰巧通过，现在改为真正检查推回提示里的补测顺序段。
+
 这一版做过的实测（不是只看代码）
 --------------------------------
 - 真实模型调用：纯问答、带工具执行、两栏协同三条链路全部跑通并落库。
@@ -235,7 +252,9 @@ K7so 智能安全评估平台
   退避阶梯实测 1.2s → 4.8s → 5.0s（封顶）；同一份命令被拦后原样重发被本地拦下。
 - 界面刷新实测：无头 Chrome 数消息区的 innerHTML 赋值次数，
   一栏 60 秒内 21 次 → 4 次；单栏页只改「思考中…」那行字时重建 0 次。
-- 回归测试：33 组全部通过（含新增 SSE 事件投递、界面不再一直刷新、完成后不空转与上翻不回弹、记忆当大脑知识用与深度思考、受控记忆写入）。
+- 回归测试：34 组全部通过（含新增 SSE 事件投递、界面不再一直刷新、完成后不空转与上翻不回弹、记忆当大脑知识用与深度思考、受控记忆写入、单模型双栏与承上清理）。
+- 单模型实测（v3.7.40）：只留 1 个可用模型 ncc_llm 时，API 直连与无头 Chrome 发 URL 都能正常进 running、出进展、调工具；
+  单模型双栏实测暴露「同一模型被派两遍」，已修；另用 117 项 API 场景探测 + 数据流探测，找出 3 个真实 bug 并修掉。
 - 无头 Chrome 全功能实测（v3.7.37）：登录 → 9 个页面逐个点开无 4xx / JS 报错；
   资产模块新建 / 详情、渗透测试新建（真扫描 ts.chinee.com:8091 quick 12 秒完成）/ 详情、
   K7so 工具上传 / 运行 / 删除、模型记忆新建 / 删除、模型能力 64 项渲染 / 保存、
@@ -251,7 +270,7 @@ K7so 智能安全评估平台
        python check_version.py
    最后一行直接给结论。
 1) 打开 mono/config.py，搜 APP_VERSION，应该是：
-       APP_VERSION = "3.7.39"
+       APP_VERSION = "3.7.40"
 2) 打开 mono/api/chat.py，应该能搜到（v3.7.34 合入的 SSE 修复）：
        queue.get_nowait()
        if repeat_rounds >= 2 and not ledger_open:
@@ -287,7 +306,7 @@ K7so 智能安全评估平台
        def _budget_of(
 12) 打开 mono/engine/agent.py，搜 MAX_LEDGER_PUSHES，应该是：
        MAX_LEDGER_PUSHES = 80
-13) 跑起来看页面：右上角应显示 v3.7.39。
+13) 跑起来看页面：右上角应显示 v3.7.40。
 15) 本版新加（v3.7.35），打开对应文件应能搜到：
        mono/engine/agent.py   def _rate_limit_error(
        mono/engine/agent.py   RATE_LIMIT_RETRY_WAIT = max(
@@ -341,3 +360,14 @@ K7so 智能安全评估平台
        mono/engine/intent.py     用户要求把偏好/经验写回记忆，不是渗透任务
 14) 版本号与文件名对不上时，先删掉旧的解压目录再解压一次，
     不要覆盖解压到旧目录（旧文件会留在里面）。
+20) 本版新加（v3.7.40），打开对应文件应能搜到：
+       mono/static/duo.js    DUO.keys = one ? ["a"] : ["a", "b"];
+       mono/static/duo.js    boxB.classList.toggle("hidden", one);
+       mono/static/duo.js    if (b && b === a && duoReadyProviders().length <= 1) b = "";
+       mono/engine/agent.py  def _session_finding_rows(
+       mono/engine/agent.py  if not done_steps and not focus:
+       mono/engine/agent.py  findings = _session_finding_rows(session_id, 40)
+       mono/engine/agent.py  findings = _session_finding_rows(session_id, 12)
+       mono/api/chat.py      def _purge_session_side_rows(
+       mono/api/chat.py      _purge_session_side_rows(conn, session_id)
+       tests/test_single_model_flow.py

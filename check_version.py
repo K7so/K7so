@@ -6,7 +6,7 @@
 1) 读出 mono/config.py 里的 APP_VERSION；
 2) 按 mono/main.py 同样的算法（四个静态文件内容 md5 取前 10 位）现算构建号；
 3) 检查关键标记是否都在、旧版残留是否已清掉；
-4) 给出结论：这份源码是不是 v3.7.39。
+4) 给出结论：这份源码是不是 v3.7.40。
 """
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.39"
-EXPECTED_BUILD = "0a9aeafe08"
+EXPECTED_VERSION = "3.7.40"
+EXPECTED_BUILD = "e1a6db3c7d"
 
 MARKS = [
     ("重大发现卡的级别模板", "mono/static/app.js", "const FINDING_CARD_SUB = {"),
@@ -104,6 +104,14 @@ MARKS = [
     ("双栏写明只写自己记忆空间", "mono/engine/pairs.py", "它只会落进你自己的记忆空间"),
     ("写回记忆指令不判渗透任务", "mono/engine/intent.py", "MEMORY_SAVE_RE"),
     ("写回记忆不触发自动继续", "mono/engine/intent.py", "用户要求把偏好/经验写回记忆，不是渗透任务"),
+    ("单模型草稿只摆一栏", "mono/static/duo.js", 'DUO.keys = one ? ["a"] : ["a", "b"];'),
+    ("单模型隐藏多余栏", "mono/static/duo.js", "boxB.classList.toggle(\"hidden\", one);"),
+    ("单模型自动建组不建重复栏", "mono/static/duo.js", 'if (b && b === a && duoReadyProviders().length <= 1) b = "";'),
+    ("按会话认领漏洞", "mono/engine/agent.py", "def _session_finding_rows("),
+    ("全新会话不出承上", "mono/engine/agent.py", "if not done_steps and not focus:"),
+    ("承上摘要按会话取漏洞", "mono/engine/agent.py", "findings = _session_finding_rows(session_id, 40)"),
+    ("删会话清理附属表", "mono/api/chat.py", "def _purge_session_side_rows("),
+    ("删会话清理调用", "mono/api/chat.py", "_purge_session_side_rows(conn, session_id)"),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
@@ -164,7 +172,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.39：受控记忆写入——只写记忆目录内 .md/.txt、默认追加、覆盖先备份、可开关）" if verdict
+    print("结论：这份源码是新的（v3.7.40：单模型不再被派两遍 + 新会话承上不串别的会话漏洞 + 删会话清干净附属行）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 

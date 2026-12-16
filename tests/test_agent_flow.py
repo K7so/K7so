@@ -2158,7 +2158,14 @@ async def test_early_finish_pushed_back() -> None:
         if m.get("role") == "system"
     )
     check("推回时明确说不能收口", "这一轮还没做完" in prompts, prompts[-400:])
-    check("推回时给出补测顺序", "未授权访问" in prompts and "1." in prompts, prompts[-400:])
+    # 这个用例没勾能力：补测顺序应给出台账的兜底顺序；勾了能力时会逐条列能力名。
+    # 不能拿「未授权访问」当判据——那是别的用例归档的漏洞，新会话不该再看见它。
+    check(
+        "推回时给出补测顺序",
+        "接下来照这个顺序继续动手" in prompts
+        and ("能力清单里一项都没勾" in prompts or "未授权访问" in prompts),
+        prompts[-400:],
+    )
     check("推回后确实继续动手", len(hits) >= 2, str(hits))
     check("最后仍有正式答复", bool(find(events, "message")), str(kinds(events))[:200])
 
