@@ -1,11 +1,11 @@
 K7so 智能安全评估平台
 ====================
 
-版本           3.7.38
-前端构建号     f160560829
-打包时间       2026-12-16 15:08 (GMT+8)
+版本           3.7.39
+前端构建号     0a9aeafe08
+打包时间       2026-12-16 15:26 (GMT+8)
 
-本包包含的关键改动（3.7.26 – 3.7.38）
+本包包含的关键改动（3.7.26 – 3.7.39）
 ------------------------------------
 1. 修掉「工作一会就卡住、界面一直在跳但后台一件活都没干」：
    两栏页每 1.5 秒轮询一次状态，轮询里原来无条件去挂事件流，
@@ -191,7 +191,7 @@ K7so 智能安全评估平台
         预载段标题改为「你的大脑知识 / 用户级记忆」，不确定时先 read_memory / search_memory 再动手；
       · read_memory / search_memory / list_dir 工具描述同步点明「这是你自己的大脑知识，随时可调用」；
       · 双栏两栏各自的记忆空间提示也写明「这是你自己的大脑知识，做判断前先取来用」。
-    记忆目录仍然只读（写入仅限工作目录），这条安全边界不变。
+    （v3.7.38 时记忆目录仍只读；v3.7.39 起改为受控写回，见第 33 条。）
 
 32. ★ 模型提醒自己学会深度思考（v3.7.38）：
     新增规则 34：每轮开始、每次改包重试、每次准备收尾之前，在心里问自己四句——
@@ -199,6 +199,30 @@ K7so 智能安全评估平台
     ③ 下一步哪个动作信息量最大、能不能并行；④ 这次失败是不是思路错了、该换方向而不只是换载荷。
     同时规则 1 开头改成「把提醒自己深度思考当成每轮开工的第一件事」，
     每轮注入的平台状态消息也带上这句提醒，避免聊了几轮就忘；明确不要长篇输出内心独白，把思考落在行动上。
+
+33. ★ 受控的记忆写入能力：Agent 可以把长期经验写回自己的记忆目录（v3.7.39）：
+    以前记忆目录对 AI 是只读的，学到的新偏好、新约定、踩过的坑只能留在当轮对话里，
+    下一轮 / 下次会话就忘。现在新增 write_memory 工具，并且「受控」落在这些边界上：
+      · 只能写记忆目录：只接受记忆目录内的相对路径，绝对路径、.. 越界一律拒绝；
+        双栏协同时按当前栏自己的记忆空间解析，A 栏写不进 B 栏的记忆；
+      · 只能写文本记忆文件：仅 .md / .markdown / .txt，脚本 / Office / JSON / 二进制一律不收；
+        隐藏文件与隐藏目录、.git / __pycache__ 这类版本库缓存目录不能写；
+      · 平台自带的目录说明 README.md 不能改写；
+      · 默认 mode=append 追加到文件末尾、不破坏已有内容（文件不存在就新建，自动建父目录）；
+        整篇覆盖必须显式 mode=replace，覆盖前自动把旧内容备份到 data/memory_backups（记忆目录之外）；
+      · 单次写入上限 20000 字符、单文件上限 1 MB（可用环境变量覆盖），超限直接拒绝；
+      · 记忆目录配成单个文件时，只能写那个文件本身；
+      · 设置页新增开关「允许 AI 写回记忆」（默认开），关掉后工具直接拒绝并提示用户去开启；
+      · 每次写入记审计日志（memory_write）；写回后清空文本缓存，本轮后续与下次会话立即可读；
+      · write_file 仍然只能写工作目录，碰不到记忆目录（这条边界没变）。
+    提示词同步：规则 13 更新为「记忆目录可读，并可用 write_memory 受控写回」，
+    规则 14 新增「学到的长期经验要写回」并说明只写长期有效信息、临时进度与一次性结果不要写，
+    目录上下文写明 write_memory 的用法，双栏提示写明只落进自己的记忆空间。
+    顺带修掉实测暴露的意图误判：
+      · 像「再往记忆文件追加一条偏好：测试报告要包含复现步骤。用 write_memory 追加」这类记笔记的话，
+        因为带「测试」「复现步骤」被判成整体测试，平台自动继续、把模型拖去扫目标烧额度；
+      · mono/engine/intent.py 新增 MEMORY_SAVE_RE：明确在写回记忆 / 记住偏好且没点目标、没要整体测时，
+        判成记笔记（chat_only=true）——工具照常可用（能调 write_memory），但自动继续直接收口，不再多轮空转。
 
 这一版做过的实测（不是只看代码）
 --------------------------------
@@ -211,7 +235,7 @@ K7so 智能安全评估平台
   退避阶梯实测 1.2s → 4.8s → 5.0s（封顶）；同一份命令被拦后原样重发被本地拦下。
 - 界面刷新实测：无头 Chrome 数消息区的 innerHTML 赋值次数，
   一栏 60 秒内 21 次 → 4 次；单栏页只改「思考中…」那行字时重建 0 次。
-- 回归测试：31 组全部通过（含新增 SSE 事件投递、界面不再一直刷新、完成后不空转与上翻不回弹、记忆当大脑知识用与深度思考）。
+- 回归测试：33 组全部通过（含新增 SSE 事件投递、界面不再一直刷新、完成后不空转与上翻不回弹、记忆当大脑知识用与深度思考、受控记忆写入）。
 - 无头 Chrome 全功能实测（v3.7.37）：登录 → 9 个页面逐个点开无 4xx / JS 报错；
   资产模块新建 / 详情、渗透测试新建（真扫描 ts.chinee.com:8091 quick 12 秒完成）/ 详情、
   K7so 工具上传 / 运行 / 删除、模型记忆新建 / 删除、模型能力 64 项渲染 / 保存、
@@ -227,7 +251,7 @@ K7so 智能安全评估平台
        python check_version.py
    最后一行直接给结论。
 1) 打开 mono/config.py，搜 APP_VERSION，应该是：
-       APP_VERSION = "3.7.38"
+       APP_VERSION = "3.7.39"
 2) 打开 mono/api/chat.py，应该能搜到（v3.7.34 合入的 SSE 修复）：
        queue.get_nowait()
        if repeat_rounds >= 2 and not ledger_open:
@@ -263,7 +287,7 @@ K7so 智能安全评估平台
        def _budget_of(
 12) 打开 mono/engine/agent.py，搜 MAX_LEDGER_PUSHES，应该是：
        MAX_LEDGER_PUSHES = 80
-13) 跑起来看页面：右上角应显示 v3.7.38。
+13) 跑起来看页面：右上角应显示 v3.7.39。
 15) 本版新加（v3.7.35），打开对应文件应能搜到：
        mono/engine/agent.py   def _rate_limit_error(
        mono/engine/agent.py   RATE_LIMIT_RETRY_WAIT = max(
@@ -298,5 +322,22 @@ K7so 智能安全评估平台
        mono/engine/agent.py   你的大脑知识 / 用户级记忆
        mono/engine/agent.py   这是你自己的大脑知识（长期记忆），任何一轮都可以随时调用
        mono/engine/pairs.py   记忆空间就是你自己的大脑知识
+19) 本版新加（v3.7.39），打开对应文件应能搜到：
+       mono/engine/workspace.py  def memory_write(
+       mono/engine/workspace.py  def memory_write_target(
+       mono/engine/workspace.py  def _backup_memory(
+       mono/engine/workspace.py  MEMORY_WRITE_SUFFIXES = {".md", ".markdown", ".txt"}
+       mono/engine/agent.py      def _tool_write_memory(
+       mono/engine/agent.py      "write_memory": _tool_write_memory,
+       mono/engine/agent.py      if not _setting_on("memory_write", "true"):
+       mono/engine/agent.py      学到的长期经验要写回
+       mono/engine/agent.py      写回方式：write_memory(
+       mono/api/settings.py      "memory_write", "memory_path", "work_dir"
+       mono/db.py                "memory_write": "true",
+       mono/static/index.html    id="s-memory-write"
+       mono/static/app.js        memory_write: $("#s-memory-write").checked
+       mono/engine/pairs.py      它只会落进你自己的记忆空间
+       mono/engine/intent.py     MEMORY_SAVE_RE
+       mono/engine/intent.py     用户要求把偏好/经验写回记忆，不是渗透任务
 14) 版本号与文件名对不上时，先删掉旧的解压目录再解压一次，
     不要覆盖解压到旧目录（旧文件会留在里面）。

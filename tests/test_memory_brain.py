@@ -37,7 +37,7 @@ def main() -> int:
     check("主提示仍保留记忆读全规则", "记忆必须读全" in prompt and "has_more=false" in prompt)
     check("主提示要求读完内化", "读完要把它内化成自己的判断依据" in prompt)
     check("可用能力一句也点明大脑知识", "用户级记忆目录是你自己的大脑知识，随时取用" in prompt)
-    check("记忆目录仍是只读、写入仅限工作目录", "写入只能落在工作目录" in prompt)
+    check("主提示写明 write_memory 受控写回", "write_memory 受控写回" in prompt and "默认追加（mode=append）不破坏已有内容" in prompt)
 
     # 二、深度思考：每轮自提醒 + 固定的自我追问
     check("规则 1 先提醒自己深度思考", "先想清楚再动手——把「提醒自己深度思考」当成每轮开工的第一件事" in prompt)

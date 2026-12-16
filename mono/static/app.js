@@ -2209,6 +2209,7 @@ async function loadSettings() {
   $("#s-safe-mode").checked = !!settings.safe_mode;
   $("#s-sensitive-paths").checked = !!settings.sensitive_path_checks;
   $("#s-ai-enabled").checked = !!settings.ai_enabled;
+  $("#s-memory-write").checked = settings.memory_write !== false;
   $("#s-concurrency").value = settings.max_concurrency || 24;
   $("#s-timeout").value = settings.request_timeout || 8;
   $("#s-gap").value = settings.request_gap ?? 0.6;
@@ -2220,6 +2221,7 @@ $("#settings-save").addEventListener("click", async () => {
     safe_mode: $("#s-safe-mode").checked,
     sensitive_path_checks: $("#s-sensitive-paths").checked,
     ai_enabled: $("#s-ai-enabled").checked,
+    memory_write: $("#s-memory-write").checked,
     max_concurrency: Number($("#s-concurrency").value),
     request_timeout: Number($("#s-timeout").value),
     request_gap: Number($("#s-gap").value),

@@ -61,6 +61,16 @@ CHAT_ONLY_RE = re.compile(
     r"|只\s*(?:输出|回答|回复|打印|列出|说一句|写一段)"
 )
 
+# 明确是在把偏好 / 经验写回记忆（「记住这条偏好」「写回记忆文件」「用 write_memory 追加」）：
+# 这是记笔记，不是渗透任务。句子里常带「测试报告要包含复现步骤」这类字眼，
+# 不单独认出来就会被判成整体测试，平台按台账自动继续、把模型拖去扫目标。
+MEMORY_SAVE_RE = re.compile(
+    r"write_memory|写回记忆|写入记忆|记到记忆|存到记忆|保存到记忆"
+    r"|(?:记忆文件|记忆目录|memory\.md)[^。；\n]{0,24}(?:追加|写入|记下|保存|更新|记一条)"
+    r"|(?:追加|写入|记下|保存|更新)[^。；\n]{0,24}(?:记忆文件|记忆目录|memory\.md)"
+    r"|记住[^。；\n]{0,12}(?:偏好|约定|习惯|结论|经验|规则)"
+)
+
 # 「测试 X 有没有漏洞」这类是非问句问的是整体：它要的是「这站安不安全」，
 # 不是某一条链。以前把「有没有」当交付物，结果整站评估被办成了找一条判断。
 GENERAL_VULN_RE = re.compile(
@@ -154,6 +164,13 @@ def classify(text: str) -> dict[str, Any]:
     # 明确说了「不要调用任何工具 / 只输出文字」：这是问答，不是派活
     if CHAT_ONLY_RE.search(value):
         info["reason"] = "用户只要文字答复、明确不让调用工具"
+        info["chat_only"] = True
+        return info
+    # 明确是在把偏好 / 经验写回记忆：这是记笔记，不按渗透任务推进（除非句子里还点了目标或要整体测）
+    if MEMORY_SAVE_RE.search(value) and not target_of(value) and not any(
+        word in value for word in SWEEP_WORDS
+    ):
+        info["reason"] = "用户要求把偏好/经验写回记忆，不是渗透任务"
         info["chat_only"] = True
         return info
     deliverable = deliverable_of(value)

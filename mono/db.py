@@ -383,6 +383,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "user_agent": DEFAULT_USER_AGENT,
     "sensitive_path_checks": "true",
     "ai_enabled": "true",
+    # 允许 AI 用 write_memory 受控写回记忆目录（仅 .md/.txt、默认追加、不能碰平台说明）
+    "memory_write": "true",
     "memory_path": str(MEMORY_DIR),
     "work_dir": str(WORKSPACE_DIR),
     "capabilities": "[]",

@@ -21,9 +21,9 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 ALLOWED = {
     "safe_mode", "max_concurrency", "request_timeout", "request_gap", "user_agent",
-    "sensitive_path_checks", "ai_enabled", "memory_path", "work_dir",
+    "sensitive_path_checks", "ai_enabled", "memory_write", "memory_path", "work_dir",
 }
-BOOL_KEYS = {"safe_mode", "sensitive_path_checks", "ai_enabled"}
+BOOL_KEYS = {"safe_mode", "sensitive_path_checks", "ai_enabled", "memory_write"}
 PATH_KEYS = {"memory_path", "work_dir"}
 
 
@@ -35,6 +35,7 @@ class SettingsIn(BaseModel):
     user_agent: str | None = None
     sensitive_path_checks: bool | None = None
     ai_enabled: bool | None = None
+    memory_write: bool | None = None
     memory_path: str | None = None
     work_dir: str | None = None
 
@@ -70,6 +71,7 @@ async def read_settings():
             "safe_mode": settings.get("safe_mode", "true") in ("1", "true", "yes", "on"),
             "sensitive_path_checks": settings.get("sensitive_path_checks", "true") in ("1", "true", "yes", "on"),
             "ai_enabled": settings.get("ai_enabled", "true") in ("1", "true", "yes", "on"),
+            "memory_write": settings.get("memory_write", "true") in ("1", "true", "yes", "on"),
             "max_concurrency": int(_num("max_concurrency", 24)),
             "request_timeout": _num("request_timeout", 8),
             "request_gap": _num("request_gap", 0.6),

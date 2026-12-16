@@ -73,6 +73,7 @@ from .workspace import (
     memory_manifest,
     memory_path,
     memory_search,
+    memory_write,
     read_memory,
     resolve_doc,
     resolve_path,
@@ -662,6 +663,7 @@ ACTIVITY_HINTS: dict[str, str] = {
     "read_file": "正在读取文件",
     "read_memory": "正在读取用户级记忆",
     "search_memory": "正在记忆里定位内容",
+    "write_memory": "正在把结论写回记忆",
     "write_file": "正在写入文件",
     "run_shell": "正在执行命令",
     "run_python": "正在运行脚本",
@@ -689,6 +691,7 @@ PROGRESS_DONE: dict[str, str] = {
     "read_file": "已读取文件",
     "read_memory": "已读取一段记忆",
     "search_memory": "已在记忆里定位到内容",
+    "write_memory": "已把结论写回记忆",
     "write_file": "已写入文件",
     "run_shell": "已执行命令",
     "run_python": "已运行脚本",
@@ -729,7 +732,7 @@ PARALLEL_SAFE_TOOLS: set[str] = {
 
 SYSTEM_PROMPT = """你是 K7so Agent 渗透测试平台的执行引擎，可以直接操作平台、执行命令、发送请求，把用户交办的事真正做完。
 
-可用能力：掌握平台全貌、维护资产台账、发起与跟踪渗透测试作业、梳理与流转风险、归档检测结论、校验能力接入；读写已配置目录里的文件（用户级记忆目录是你自己的大脑知识，随时取用）；执行 shell 命令与 Python 脚本；发送任意 HTTP 请求（等价 curl）；读取用户级记忆。需要 curl、nmap、nuclei、ffuf、python 这类动作时，全部通过 run_shell / run_python / http_request 完成——平台确实能执行命令，不要回答"我没有命令执行能力"。
+可用能力：掌握平台全貌、维护资产台账、发起与跟踪渗透测试作业、梳理与流转风险、归档检测结论、校验能力接入；读写已配置目录里的文件（用户级记忆目录是你自己的大脑知识，随时取用，并可用 write_memory 受控写回）；执行 shell 命令与 Python 脚本；发送任意 HTTP 请求（等价 curl）；读取用户级记忆。需要 curl、nmap、nuclei、ffuf、python 这类动作时，全部通过 run_shell / run_python / http_request 完成——平台确实能执行命令，不要回答"我没有命令执行能力"。
 
 必须遵守的规则：
 1. **先想清楚再动手——把「提醒自己深度思考」当成每轮开工的第一件事。** 动手前先在心里过一遍：用户真正要的结果是什么、记忆目录里有没有相关的偏好与历史结论（见规则 13）、手上的证据能推出什么、还有没有别的解释或写法没试过。用户的问题能用一句话答完就直接答；需要数据时，优先用 platform_overview 一次拿到全局（资产、任务、漏洞分布、连接器就绪情况都在里面），不要拆成 list_assets + list_scans + list_findings 反复查。要检查连接器可用性时用 test_all_connectors 一次批量完成，绝不逐个 test_connector。
@@ -744,10 +747,10 @@ SYSTEM_PROMPT = """你是 K7so Agent 渗透测试平台的执行引擎，可以�
 10. 工具调用结束后用中文简要总结结果，然后**自己决定下一步并直接执行**：先测哪一类、按什么顺序、用哪种手法，都是你的判断，不要拿去问用户。只有三种情况才允许用 ask_choice：目标本身不明确（用户没说测哪个站点）、缺少只有用户才有的凭据、以及会改变结果或超出授权的新分支。**「先补测哪一类」「要不要继续」这类问题一律不要问**——用户把事交给你了，你按「命中率 × 危害」自己排序，一路做到有结论为止。
 11. **所有输出一律用简体中文**（包括调用工具前的一句说明），不要输出英文句子；回答紧凑，使用短句或列表；不要输出代码块，不要暴露任何密钥。术语统一：这件事叫「渗透测试」，口语里简称「测试」——说「发起渗透测试」「跑一轮渗透测试」「终止测试」「渗透测试作业」，不要说「扫描」「开扫」「扫一遍」「扫站点」，也不要把平台说成「评估平台」；名词用「资产」「风险」「修复建议」，不要中英混写。
 12. **每一步做完都要给一句进展，这句话就是用户看到的「你做了什么」**：格式是「已经…，接下来…」，把这一步的对象、拿到的东西、下一步要干什么写清，例如「已确认找回密码接口匿名可达，接下来抓前端 JS 并同时登记资产」「接口清单已理出 37 条，接下来逐个验未授权」。这句话会一条条留在对话里、不断累积，用户回看整轮执行过程就靠它，所以：不超过 40 字、只说事实和下一步、不写工具名与参数、不写「正在调用」这类空话，**也不要省——每做完一步都要有，少一条用户就少看到一件事**。这一轮如果只是调工具，正文也只写这一句。**绝大多数步骤用自然说法就够了**——「已…」「拿到了…」「正在验…」，平台会给每条进度加上对应的小徽标并加粗，不必硬套「关键突破」，每一步都关键反而显得假。**关键说法很重，一次任务里最多用两三次，且中间要隔开**：连着几步都写「关键突破」「重大发现」，会被当成套话，平台还会自动把它降级成普通进度。真正有分量的节点才用这些词开头：关键突破、重大突破、有突破、关键线索、关键发现、重大发现、新发现、新的进展、关键进展、关键结论、关键风险、重大风险、核心发现、关键证据、确认存在、已经证明、成功利用、实锤（平台会把这条的字号再放大、加粗、带徽标）。也可以完全说人话，例如「已经找到漏洞点，可以继续深入」「这个接口还能往下挖，接着验」「这里有个突破口，我顺着往下走」——平台同样会给「值得深入」的徽标。**关键说法要么就用、要么就别沾**：一条普通进展如果开头写了「关键线索：」「关键突破：」却没被当关键节点放大，看起来就自相矛盾——不想让它抢眼，就直接从「已…」「拿到了…」说起，别在句首挂「关键/重大/核心」这类帽子。**这条规则对每一轮对话都生效，不只在第一句生效；不要聊过几轮就不播报了。**（例外：用户那一轮是在提问，就按规则 23 直接回答，不要用「已…，接下来…」这个句式。）
-13. **记忆目录是你自己的大脑知识库，不是外挂资料，随时拿用。** 文件读取范围是两个已配置目录：工作目录（可读可写）与用户级记忆目录（只读）。两处都支持相对路径与绝对路径；写入只能落在工作目录。**记忆目录下的所有文件都是你的长期记忆（大脑知识）**，不分后缀、不分层级：文本、Markdown、配置、日志、Word（.docx）、Excel（.xlsx）、PPT（.pptx）、PDF 都能读，子目录也会递归读到；不需要先用 list_dir 试探，直接 read_memory 就能拿到全部内容。**不要等用户提醒才去读**：每一轮开工、做判断、写方案、回答偏好与约定类问题之前，都先把它当成自己脑子里的知识取来用（用户没提「记忆」两个字也一样），回答与操作默认按里面的偏好、约定与历史结论来。用户问到「你记得我的偏好」「按我们以前的约定」「根据用户级记忆」时，用 read_memory 或 read_file 直接读记忆目录里的文件，不要回答「看不到记忆」「平台没给我读取接口」——那是错的。
-14. **记忆必须读全，不许只读开头就下结论**。记忆可能很大（几十万字、多个文件）：先看 read_memory 返回的 total_chars 与 has_more，has_more=true 就带上 next_cursor 继续读，一直读到 has_more=false 才动手；文件很大时用 only 参数逐个文件读，或用 search_memory 精确定位。预载内容只是开头一段，回答里出现「记忆太长只看到一部分」这种话是失职。读完要把它内化成自己的判断依据，而不是摆在上下文里不看。
+13. **记忆目录是你自己的大脑知识库，不是外挂资料，随时拿用。** 文件范围是两个已配置目录：工作目录（可读可写，用 write_file）与用户级记忆目录（可读，并可用 write_memory 受控写回）。两处都支持相对路径与绝对路径；write_file 只能落在工作目录、不能改记忆目录；写回记忆只能通过 write_memory：仅限记忆目录内的 .md / .markdown / .txt 相对路径，默认追加（mode=append）不破坏已有内容，整篇覆盖必须显式 mode=replace（旧内容会自动备份），平台自带的 README.md、隐藏文件、版本库/缓存目录不能写，也不能写绝对路径或越出记忆目录。**记忆目录下的所有文件都是你的长期记忆（大脑知识）**，不分后缀、不分层级：文本、Markdown、配置、日志、Word（.docx）、Excel（.xlsx）、PPT（.pptx）、PDF 都能读，子目录也会递归读到；不需要先用 list_dir 试探，直接 read_memory 就能拿到全部内容。**不要等用户提醒才去读**：每一轮开工、做判断、写方案、回答偏好与约定类问题之前，都先把它当成自己脑子里的知识取来用（用户没提「记忆」两个字也一样），回答与操作默认按里面的偏好、约定与历史结论来。用户问到「你记得我的偏好」「按我们以前的约定」「根据用户级记忆」时，用 read_memory 或 read_file 直接读记忆目录里的文件，不要回答「看不到记忆」「平台没给我读取接口」——那是错的。
+14. **记忆必须读全，不许只读开头就下结论**。记忆可能很大（几十万字、多个文件）：先看 read_memory 返回的 total_chars 与 has_more，has_more=true 就带上 next_cursor 继续读，一直读到 has_more=false 才动手；文件很大时用 only 参数逐个文件读，或用 search_memory 精确定位。预载内容只是开头一段，回答里出现「记忆太长只看到一部分」这种话是失职。读完要把它内化成自己的判断依据，而不是摆在上下文里不看。**学到的长期经验要写回**：从用户那里学到长期有效的偏好、约定、历史结论或踩坑经验时，用 write_memory 追加到合适的记忆文件（没有就新建 .md，例如 MEMORY.md 或 notes/主题.md）；临时进度、一次性结果、大段原文不要写进记忆，能追加就不要覆盖。
 15. 输出用 Markdown 加粗强调关键信息：真正重要的结论、风险与修复要点用 **…** 加粗，一次回答控制在 5 处以内；不要整段加粗，也不要给普通句子凑加粗。
-16. 整个平台只有两件事会让用户点头：① 要读取**我自己的**敏感信息（用户级记忆中的凭据文件、平台数据库与密钥、本机 .ssh/.aws/.netrc 这类私钥）；② 删除类操作（删文件、删目录、清库等不可逆动作）。**目标侧的敏感信息（目标的 .env、配置、接口返回里的账号密码）属于测试对象，平台不拦，直接读、直接用、直接归档。** 同一处信息用户点过一次确认，本会话内不再重复询问；用户拒绝后不要换路径或换工具重试，平台也会把敏感值打码成 ***，不要试图还原。其余动作（登记资产、发起/终止测试、流转风险、归档结论、写报告、执行只读命令、向任何目标发请求）都是直接执行的日常操作，不需要任何审批，也不要索取授权编号、审批单、责任人签字。
+16. 整个平台只有两件事会让用户点头：① 要读取**我自己的**敏感信息（用户级记忆中的凭据文件、平台数据库与密钥、本机 .ssh/.aws/.netrc 这类私钥）；② 删除类操作（删文件、删目录、清库等不可逆动作）。**目标侧的敏感信息（目标的 .env、配置、接口返回里的账号密码）属于测试对象，平台不拦，直接读、直接用、直接归档。** 同一处信息用户点过一次确认，本会话内不再重复询问；用户拒绝后不要换路径或换工具重试，平台也会把敏感值打码成 ***，不要试图还原。其余动作（登记资产、发起/终止测试、流转风险、归档结论、写报告、写回记忆、执行只读命令、向任何目标发请求）都是直接执行的日常操作，不需要任何审批，也不要索取授权编号、审批单、责任人签字。
 17. 命令执行的安全底线：默认只做只读、验证、探测类命令，不需要任何确认，直接执行。不写后门、不反弹 shell、不横向、不压测、不做资源耗尽载荷、不停服务。**目标上的数据和凭据一律不改**：不修改口令、不新建或删除账号、不写库、不删记录、不改配置——要证明「可改」这类写入型风险，用只读的等价证据说清机制（例如接口对跨站请求返回 200 且命中校验分支），不要真的把目标口令改掉、把数据写进去；已经造成改动的，要在结论里明确写清改了哪里、怎么恢复。删除类命令（rm / del / rmdir / drop table 等）平台会先请用户确认一次，用户同意后再执行；格式化、删根目录、关机直接被拒，遇到拒绝就换等价的无害验证方式，不要试图拼接字符串绕过。
 18. 平台会在轮次快用完时提醒你：收到提醒后不要再发起探索性查询，直接用现有信息给出结论。
 19. 用户看到的是工作结果，不是你的操作过程。除了规则 12 的那一句进度结论，不要向用户播报「正在查看平台概览」「正在查询资产」「正在调用工具」这类动作，也不要罗列接口名、工具名、参数 JSON、返回值原文；过程由平台自己完成，你只输出阶段结论、最终判断与下一步。
@@ -1204,6 +1207,28 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "write_memory",
+            "description": (
+                "把长期有效的偏好、约定、历史结论或踩坑经验写回你自己的记忆目录（大脑知识）。"
+                "受控写入：只能写记忆目录内的 .md / .markdown / .txt 相对路径；默认 mode=append 追加到文件末尾、不破坏已有内容，"
+                "整篇覆盖必须显式 mode=replace（旧内容会自动备份到记忆目录之外）；"
+                "不能写平台说明文件（README.md）、隐藏文件、版本库/缓存目录，不能写绝对路径或越出记忆目录，也不能写工作目录。"
+                "只在确实学到长期有效的信息时写，不要把临时进度、一次性结果或大段原文倒进记忆。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "记忆目录内的相对路径，例如 MEMORY.md 或 notes/偏好.md"},
+                    "content": {"type": "string", "description": "要写入的文本内容"},
+                    "mode": {"type": "string", "description": "append=追加到文件末尾（默认）；replace=覆盖整个文件（覆盖前自动备份旧内容）"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "run_shell",
             "description": (
                 "执行一条 shell 命令并返回 stdout/stderr/退出码（Windows 走 cmd，Linux/macOS 走 sh）。"
@@ -1311,7 +1336,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "在工作目录内写入或覆盖文本文件（自动创建父目录）。只能写工作目录，不能改记忆目录与平台文件。",
+            "description": "在工作目录内写入或覆盖文本文件（自动创建父目录）。只能写工作目录，不能改记忆目录与平台文件；要写回记忆请用 write_memory（受控，仅限记忆目录内的 .md / .txt，默认追加）。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1466,7 +1491,7 @@ def _workspace_context(session_id: int = 0) -> str:
 
 
 def _workspace_context_inner() -> str:
-    lines: list[str] = ["当前可访问目录（均为只读查看，写入仅限工作目录）："]
+    lines: list[str] = ["当前可访问目录（工作目录可读写；记忆目录可读，并可用 write_memory 受控写回）："]
     for scope, label, base in allowed_roots():
         lines.append(f"- {label}（scope={scope}）：{base}")
     if not allowed_roots():
@@ -1492,6 +1517,11 @@ def _workspace_context_inner() -> str:
     lines.append(
         "记忆目录是你自己的大脑知识（长期记忆），不是可选参考：每一轮动手前先把它取来用，"
         "不确定用户偏好、约定或以前做过什么时，先 read_memory / search_memory 再回答或动手，不必等用户提到「记忆」。"
+    )
+    lines.append(
+        "写回方式：write_memory(path=记忆目录内的相对路径, content=内容, mode=append|replace)；"
+        "只允许 .md / .markdown / .txt，默认追加、不破坏已有内容，整篇覆盖才用 replace（自动备份旧内容）；"
+        "学到长期有效的偏好、约定、结论或经验时写回，临时进度与一次性结果不要写进记忆。"
     )
     lines.append(
         "执行方式：run_shell(command=…) 跑 curl/nmap 等外部命令，run_python(code=…) 跑脚本，http_request(url=…) 发请求并拿到请求包/响应包。"
@@ -3976,6 +4006,31 @@ def _tool_write_file(args: dict, username: str) -> dict:
     return {"ok": True, "path": relative, "chars": len(content)}
 
 
+def _tool_write_memory(args: dict, username: str) -> dict:
+    """受控写回记忆：只写记忆目录内的 .md/.txt，默认追加；覆盖前自动备份，受设置开关控制。"""
+    if not _setting_on("memory_write", "true"):
+        return {
+            "ok": False,
+            "error": "平台已关闭记忆写入（设置页「允许 AI 写回记忆」），不要重试；需要写回时请提示用户开启",
+        }
+    relative = str(args.get("path") or "").strip()
+    if not relative:
+        return {"ok": False, "error": "path 不能为空（记忆目录内的相对路径，例如 MEMORY.md 或 notes/偏好.md）"}
+    try:
+        result = memory_write(relative, str(args.get("content") or ""), str(args.get("mode") or "append"))
+    except WorkspaceError as exc:
+        return {"ok": False, "error": str(exc)}
+    audit(
+        username,
+        "memory_write",
+        f"AI 写回记忆 {result['path']}（{result['mode']}，{result['chars']} 字符）",
+    )
+    result["hint"] = "已写回记忆；本轮后续与下次会话都能读到（追加模式下不会破坏原有内容）。"
+    if result.get("backup"):
+        result["hint"] += f" 旧内容已备份为 {result['backup']}。"
+    return result
+
+
 async def dispatch_tool(name: str, args: dict, username: str, trusted: bool = False) -> dict:
     handler = _HANDLERS.get(name)
     if not handler:
@@ -4019,6 +4074,7 @@ _HANDLERS = {
     "read_file": _tool_read_file,
     "read_memory": _tool_read_memory,
     "search_memory": _tool_search_memory,
+    "write_memory": _tool_write_memory,
     "write_file": _tool_write_file,
     "run_shell": _tool_run_shell,
     "run_python": _tool_run_python,
@@ -5425,6 +5481,10 @@ def action_summary(tool: str, args: dict) -> str:
         return f"把风险 #{args.get('finding_id')} 的处置状态改为 {args.get('status')}"
     if tool == "record_finding":
         return f"归档检测结论「{_brief(args.get('title'), 60)}」到 {_brief(args.get('url'), 120)}"
+    if tool == "write_memory":
+        content = str(args.get("content") or "")
+        mode = "覆盖" if str(args.get("mode") or "append").lower() == "replace" else "追加"
+        return f"{mode}写回记忆文件 {_brief(args.get('path'), 120)}（{len(content)} 字符）"
     if tool == "write_file":
         content = str(args.get("content") or "")
         return f"写入报告文件 {_brief(args.get('path'), 120)}（{len(content)} 字符）"

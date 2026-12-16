@@ -651,6 +651,10 @@
               <span>启用 AI 研判（只影响批量测试，不关对话）</span>
               <input type="checkbox" id="s-ai-enabled">
             </label>
+            <label class="switch-row">
+              <span>允许 AI 写回记忆（受控：仅记忆目录内 .md / .txt，默认追加，不覆盖平台说明）</span>
+              <input type="checkbox" id="s-memory-write">
+            </label>
             <label class="field">
               <span>HTTP 并发（只影响批量测试）</span>
               <input type="number" id="s-concurrency" min="2" max="128">

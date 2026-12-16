@@ -22,7 +22,7 @@ SECRET_PATH = DATA_DIR / ".secret"
 
 APP_NAME = "K7so"
 APP_SUBTITLE = "Agent 渗透测试平台"
-APP_VERSION = "3.7.38"
+APP_VERSION = "3.7.39"
 
 # 默认用普通浏览器 UA：目标是业务系统时，非浏览器指纹容易被 WAF 直接拦掉
 DEFAULT_USER_AGENT = (
@@ -86,6 +86,9 @@ MEMORY_README = """# 用户级记忆目录
 所以这里可以放心写长文档，不需要自己压缩成摘要。
 
 本文件（README.md）只是目录说明，不会被当作记忆内容读取。
+
+AI 可以用受控写入（write_memory）把新学到的偏好与结论写回这个目录：
+只允许写这里的 .md / .txt 文件，默认追加、不破坏已有内容；覆盖整篇前会自动把旧内容备份到 data/memory_backups。
 """
 
 

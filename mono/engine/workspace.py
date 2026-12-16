@@ -10,9 +10,10 @@ import os
 import re
 import zipfile
 from contextvars import ContextVar
+from datetime import datetime
 from pathlib import Path
 
-from ..config import env
+from ..config import DATA_DIR, env
 from ..db import get_settings
 
 MAX_MEMORY_CHARS = 0  # 0 = 不截断
@@ -493,6 +494,141 @@ def resolve_path(relative: str = "") -> Path:
     if target != base and base not in target.parents:
         raise WorkspaceError("路径超出工作目录范围，已被拒绝")
     return target
+
+
+# ---------------- 受控写回记忆：只写文本记忆文件，默认追加，不碰平台说明与既有内容 ----------------
+
+# 只允许写纯文本记忆文件：Office / PDF / 二进制 / 脚本一律不收
+MEMORY_WRITE_SUFFIXES = {".md", ".markdown", ".txt"}
+# 单次写入与单文件大小上限：防止模型把整段上下文倒进记忆里
+MEMORY_WRITE_MAX_CHARS = int(env("MEMORY_WRITE_MAX_CHARS", "20000"))
+MEMORY_WRITE_MAX_FILE_BYTES = int(env("MEMORY_WRITE_MAX_FILE_BYTES", str(1024 * 1024)))
+# 覆盖前把旧内容存一份到记忆目录之外，误覆盖也能找回
+MEMORY_BACKUP_DIR = DATA_DIR / "memory_backups"
+
+
+def memory_write_target(relative: str = "") -> Path:
+    """受控写入的落点：只能是记忆目录内的文本文件；越界、隐藏文件、平台说明一律拒绝。"""
+    root = memory_path()
+    if root is None:
+        raise WorkspaceError("平台尚未配置记忆目录，请先在「目录配置」页面设置")
+    text = _clean(relative)
+    if not text:
+        raise WorkspaceError("path 不能为空")
+    if _is_absolute(text):
+        raise WorkspaceError("记忆写入只接受记忆目录内的相对路径，不能写绝对路径")
+    parts = [part for part in text.replace("\\", "/").split("/") if part not in ("", ".")]
+    if not parts:
+        raise WorkspaceError("path 不能为空")
+    if any(part == ".." for part in parts):
+        raise WorkspaceError("路径超出记忆目录范围，已被拒绝")
+    for part in parts[:-1]:
+        if part in MEMORY_SKIP_DIRS:
+            raise WorkspaceError(f"不能写入 {part} 这类版本库或缓存目录")
+        if part.startswith("."):
+            raise WorkspaceError("不能写入隐藏目录")
+    name = parts[-1]
+    if name.startswith(".") or name.startswith("~$"):
+        raise WorkspaceError("不能写入隐藏文件或 Office 临时文件")
+    if ":" in name or "\x00" in name:
+        raise WorkspaceError("文件名不合法，不能包含冒号或空字符")
+    if Path(name).suffix.lower() not in MEMORY_WRITE_SUFFIXES:
+        raise WorkspaceError("记忆写入只允许 .md / .markdown / .txt 文本文件")
+    # 记忆目录被配成单个文件时，只允许写这个文件本身
+    single = root.is_file() or (
+        not root.exists() and root.suffix.lower() in MEMORY_WRITE_SUFFIXES
+    )
+    if single:
+        if len(parts) != 1 or name != root.name:
+            raise WorkspaceError(f"记忆目录配置为单个文件，只能写入 {root.name}")
+        target = root
+    else:
+        base = root.resolve()
+        target = (root / Path(*parts)).resolve()
+        if target != base and base not in target.parents:
+            raise WorkspaceError("路径超出记忆目录范围，已被拒绝")
+    if target.exists() and target.is_dir():
+        raise WorkspaceError(f"{relative} 是目录，不能写入")
+    if _is_platform_readme(target):
+        raise WorkspaceError("README.md 是平台自带的目录说明，不能改写")
+    return target
+
+
+def _backup_memory(target: Path, old_text: str) -> str:
+    """覆盖前把旧内容留一份到记忆目录之外，返回备份文件名；备份失败不阻塞写入。"""
+    try:
+        MEMORY_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        safe = re.sub(r"[^0-9A-Za-z._\-\u4e00-\u9fff]+", "_", target.name)[:60] or "memory.txt"
+        backup = MEMORY_BACKUP_DIR / f"{stamp}-{safe}"
+        seq = 1
+        while backup.exists():
+            backup = MEMORY_BACKUP_DIR / f"{stamp}-{seq}-{safe}"
+            seq += 1
+        backup.write_bytes(old_text.encode("utf-8"))
+        return backup.name
+    except OSError:
+        return ""
+
+
+def memory_write(relative: str, content: str, mode: str = "append") -> dict:
+    """受控写回记忆：只写记忆目录内的 .md/.txt，默认追加；不合法直接抛 WorkspaceError。"""
+    target = memory_write_target(relative)
+    mode = (mode or "append").strip().lower()
+    if mode not in ("append", "replace"):
+        raise WorkspaceError("mode 只能是 append（追加，默认）或 replace（整篇覆盖）")
+    content = str(content or "")
+    if not content.strip():
+        raise WorkspaceError("content 不能为空")
+    if len(content) > MEMORY_WRITE_MAX_CHARS:
+        raise WorkspaceError(
+            f"单次写入 {len(content)} 字符，超过上限 {MEMORY_WRITE_MAX_CHARS}；请精简或拆成多次追加"
+        )
+    existed = target.exists()
+    old_text = ""
+    if existed:
+        try:
+            old_text = target.read_text(encoding="utf-8", errors="ignore")
+        except OSError as exc:
+            raise WorkspaceError(f"读取原记忆失败：{exc}") from exc
+    block = content if content.endswith("\n") else content + "\n"
+    if mode == "replace":
+        new_text = block
+    else:
+        new_text = old_text
+        if new_text and not new_text.endswith("\n"):
+            new_text += "\n"
+        if new_text and not new_text.endswith("\n\n"):
+            new_text += "\n"
+        new_text += block
+    if len(new_text.encode("utf-8")) > MEMORY_WRITE_MAX_FILE_BYTES:
+        raise WorkspaceError(
+            f"写入后文件将超过 {MEMORY_WRITE_MAX_FILE_BYTES // 1024} KB 上限；请精简内容或拆分到新的记忆文件"
+        )
+    backup = ""
+    if existed and old_text and mode == "replace":
+        backup = _backup_memory(target, old_text)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(new_text.encode("utf-8"))
+    except OSError as exc:
+        raise WorkspaceError(f"写入记忆失败：{exc}") from exc
+    # 读完又写回时缓存必须作废，否则本轮后续读取还会拿到旧内容
+    _TEXT_CACHE.clear()
+    root = memory_path()
+    try:
+        name = str(target.relative_to(root.resolve())).replace("\\", "/") if root else target.name
+    except (ValueError, OSError):
+        name = target.name
+    return {
+        "ok": True,
+        "path": name,
+        "mode": mode,
+        "chars": len(content),
+        "total_chars": len(new_text),
+        "created": not existed,
+        "backup": backup,
+    }
 
 
 def work_info() -> dict:

@@ -6,7 +6,7 @@
 1) 读出 mono/config.py 里的 APP_VERSION；
 2) 按 mono/main.py 同样的算法（四个静态文件内容 md5 取前 10 位）现算构建号；
 3) 检查关键标记是否都在、旧版残留是否已清掉；
-4) 给出结论：这份源码是不是 v3.7.38。
+4) 给出结论：这份源码是不是 v3.7.39。
 """
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "mono" / "static"
 FILES = ("app.js", "duo.js", "style.css", "index.html")
 # 打包时的构建号；源码又改过就会不一致，这时候以现算的为准
-EXPECTED_VERSION = "3.7.38"
-EXPECTED_BUILD = "f160560829"
+EXPECTED_VERSION = "3.7.39"
+EXPECTED_BUILD = "0a9aeafe08"
 
 MARKS = [
     ("重大发现卡的级别模板", "mono/static/app.js", "const FINDING_CARD_SUB = {"),
@@ -88,6 +88,22 @@ MARKS = [
     ("预载段标成大脑知识", "mono/engine/agent.py", "你的大脑知识 / 用户级记忆"),
     ("工具描述写明大脑知识", "mono/engine/agent.py", "这是你自己的大脑知识（长期记忆），任何一轮都可以随时调用"),
     ("双栏记忆空间也是大脑知识", "mono/engine/pairs.py", "记忆空间就是你自己的大脑知识"),
+    ("受控记忆写入入口", "mono/engine/workspace.py", "def memory_write("),
+    ("记忆写入落点校验", "mono/engine/workspace.py", "def memory_write_target("),
+    ("覆盖前备份旧记忆", "mono/engine/workspace.py", "def _backup_memory("),
+    ("只写文本记忆文件", "mono/engine/workspace.py", 'MEMORY_WRITE_SUFFIXES = {".md", ".markdown", ".txt"}'),
+    ("记忆写入工具", "mono/engine/agent.py", "def _tool_write_memory("),
+    ("记忆写入已注册", "mono/engine/agent.py", '"write_memory": _tool_write_memory,'),
+    ("记忆写入受开关控制", "mono/engine/agent.py", 'if not _setting_on("memory_write", "true"):'),
+    ("提示词教写回长期经验", "mono/engine/agent.py", "学到的长期经验要写回"),
+    ("目录上下文写回说明", "mono/engine/agent.py", "写回方式：write_memory("),
+    ("记忆写入开关设置", "mono/api/settings.py", '"memory_write", "memory_path", "work_dir"'),
+    ("记忆写入默认开启", "mono/db.py", '"memory_write": "true",'),
+    ("设置页记忆写入开关", "mono/static/index.html", 'id="s-memory-write"'),
+    ("前端保存记忆写入开关", "mono/static/app.js", "memory_write: $(\"#s-memory-write\").checked"),
+    ("双栏写明只写自己记忆空间", "mono/engine/pairs.py", "它只会落进你自己的记忆空间"),
+    ("写回记忆指令不判渗透任务", "mono/engine/intent.py", "MEMORY_SAVE_RE"),
+    ("写回记忆不触发自动继续", "mono/engine/intent.py", "用户要求把偏好/经验写回记忆，不是渗透任务"),
 ]
 GONE = [
     ("旧的「详情见左侧漏洞结果」", "mono/static/app.js", "详情见左侧"),
@@ -148,7 +164,7 @@ def main() -> int:
         print("说明：构建号与打包时不同，通常是源码在打包后又改过；以现算的为准即可。")
     verdict = ok and same_version
     print()
-    print("结论：这份源码是新的（v3.7.38：记忆目录当大脑知识随时取用 + 模型提醒自己深度思考）" if verdict
+    print("结论：这份源码是新的（v3.7.39：受控记忆写入——只写记忆目录内 .md/.txt、默认追加、覆盖先备份、可开关）" if verdict
           else "结论：这份源码不是最新版，或者只解压了一部分文件")
     return 0 if verdict else 1
 
